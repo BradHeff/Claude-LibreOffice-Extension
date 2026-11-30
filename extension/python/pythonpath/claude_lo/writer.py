@@ -11,7 +11,7 @@ import uno  # noqa: F401  (sets up the com.sun.star imports)
 from com.sun.star.awt.FontSlant import ITALIC as SLANT_ITALIC, NONE as SLANT_NONE
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 
-from claude_lo import chat, common, design
+from claude_lo import chat, common, design, diagram, pictures
 from claude_lo.common import (DocumentError, ON_OFF as _ON_OFF, POSITION as _POSITION,
                               begin_undo, end_undo, short as _short, tool as _tool)
 
@@ -44,7 +44,7 @@ CHOICES = (
 )
 TAGS = {chat.CONTEXT_SELECTION: "writer_selection", chat.CONTEXT_DOCUMENT: "writer_document"}
 WELCOME = ("Ask about your document, or tell me what to change. I can write, edit and style text, "
-           "lists, tables, headers and footers for you.")
+           "lists, tables, links, headers and footers, place your pictures and draw simple diagrams.")
 SUPPORTS_INSERT = True
 SUPPORTS_TRACKING = True
 
@@ -73,7 +73,9 @@ table appears between [Table] and [End of table] lines, one row per line, with \
 cells separated by " | ". Inside a cell, " / " marks a paragraph break. In a \
 paragraph, " \u21b5 " marks a line break. Lines that start with [Page header], \
 [Page footer] or [Text box] show text held in those places. These markers are \
-not part of the document's text, so leave them out of the text you give tools.
+not part of the document's text, so leave them out of the text you give tools. \
+A [Links: ...] line lists text that links somewhere, and a [Pictures: ...] line \
+lists pictures and diagrams by name.
 
 A menu in the panel controls what is sent with each message: the selected \
 text, or the whole document when nothing is selected (the default); the \
@@ -122,6 +124,13 @@ numbers (set_header_footer), a table of contents for a long report \
 (insert_contents, once the headings are written), landscape pages or columns \
 (set_page_layout), and page breaks before major sections (page_break_before). \
 The "[Styles in use: ...]" line of the document view shows the current look. \
+A [Pictures attached: ...] line in the person's message lists pictures they \
+added with the panel's Add picture button; place one with insert_picture. When a \
+picture of a process, timeline, cycle or structure would explain better than \
+words, draw it with insert_diagram: a plain SVG with a viewBox, using shapes, \
+lines, paths and text in a common font such as Liberation Sans, with text no \
+smaller than 14 units in a 600-unit-wide drawing and the document's palette. \
+Use add_link for web and email links. \
 You cannot see the page, so keep to a few clear choices. Change the look only \
 when asked.
 
@@ -264,6 +273,37 @@ TOOLS = [
               "Exact text from the body paragraph the contents go before. Empty string: the start "
               "of the document.")},
            "title": {"type": "string", "description": "Its heading. Empty string: Table of Contents."}}),
+    _tool("add_link",
+          "Turn a piece of text into a link to a web page or an email address, or remove its link.",
+          {"text": {"type": "string", "description": (
+              "The exact text to link, within a single paragraph or table cell. It must match once.")},
+           "url": {"type": "string", "description": (
+               "https://..., http://... or mailto:name@example.com. Empty string: remove the link.")}}),
+    _tool("insert_picture",
+          "Place a picture the person attached with the panel's Add picture button, in its own paragraph. "
+          "It keeps its shape.",
+          {"picture": {"type": "integer", "description": "The picture's number from the [Pictures attached] line."},
+           "anchor": _INSERT_ANCHOR, "position": _POSITION,
+           "width_cm": {"type": "number", "description": "Its width in cm. 0: its own size, at most the text width."},
+           "alignment": {"type": "string", "enum": ["left", "center", "right"]},
+           "description": {"type": "string", "description": "A short description for screen readers."}},
+          required=["picture", "anchor", "position", "width_cm"]),
+    _tool("insert_diagram",
+          "Draw a simple diagram (labelled boxes, steps, a timeline, a cycle, a chart of a structure) as SVG and "
+          "place it in its own paragraph.",
+          {"svg": {"type": "string", "description": (
+              "A complete <svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"...\"> drawing using rect, circle, "
+              "ellipse, line, polyline, polygon, path, text, tspan, g, gradients and markers. No images, scripts, "
+              "styles that load anything, or links outside the drawing.")},
+           "anchor": _INSERT_ANCHOR, "position": _POSITION,
+           "width_cm": {"type": "number", "description": "Its width in cm. 0: the text width."},
+           "alignment": {"type": "string", "enum": ["left", "center", "right"]},
+           "description": {"type": "string", "description": "What the diagram shows, for screen readers."}},
+          required=["svg", "anchor", "position", "width_cm", "description"]),
+    _tool("delete_picture",
+          "Delete a picture or diagram by its name (see the Pictures line), with its paragraph when nothing else "
+          "is in it.",
+          {"name": {"type": "string", "description": "The name, such as Picture 1 or Diagram 2."}}),
 ]
 
 
@@ -371,12 +411,72 @@ def whole_text(doc):
                 if content:
                     target.append(label + content.replace("\n", " / "))
     lines += _body_lines(doc, doc.getText())
+    links = _links_line(doc)
+    if links:
+        lines.append(links)
+    shown = _picture_lines(doc)
+    if shown:
+        lines.append("[Pictures: %s]" % "; ".join(shown))
     frames = doc.getTextFrames()
     for i in range(frames.getCount()):
         content = frames.getByIndex(i).getText().getString().strip()
         if content:
             lines.append("[Text box] " + content.replace("\n", " / "))
     return "\n".join(lines + footers)
+
+
+_MAX_LISTED = 30
+
+
+def _links_line(doc):
+    """The linked text in the body and where each link goes."""
+    found = []
+    for element in doc.getText():
+        if not element.supportsService("com.sun.star.text.Paragraph"):
+            continue
+        for portion in element:
+            try:
+                url = portion.HyperLinkURL
+            except Exception:
+                continue
+            if not url:
+                continue
+            if found and found[-1][1] == url and found[-1][2] is element:
+                found[-1][0] += portion.getString()
+            else:
+                found.append([portion.getString(), url, element])
+        if len(found) >= _MAX_LISTED:
+            break
+    if not found:
+        return ""
+    return "[Links: %s]" % "; ".join('"%s" -> %s' % (_short(text, 40), url) for text, url, _ in found)
+
+
+def _picture_lines(doc):
+    """Each picture and diagram, with its size and the paragraph it is in or follows."""
+    lines = []
+    graphics = doc.getGraphicObjects()
+    for name in graphics.getElementNames()[:_MAX_LISTED]:
+        graphic = graphics.getByName(name)
+        size = graphic.Size
+        where = ""
+        try:
+            anchor = graphic.getAnchor()
+            cursor = anchor.getText().createTextCursorByRange(anchor)
+            cursor.gotoStartOfParagraph(False)
+            cursor.gotoEndOfParagraph(True)
+            own = cursor.getString().replace("\ufffc", "").strip()
+            if own:
+                where = ' in "%s"' % _short(own, 40)
+            elif cursor.gotoPreviousParagraph(False):
+                cursor.gotoEndOfParagraph(True)
+                before = cursor.getString().replace("\ufffc", "").strip()
+                where = ' after "%s"' % _short(before, 40) if before else ""
+        except Exception:
+            pass
+        lines.append("%s (%s x %s cm)%s" % (name, design.number(round(size.Width / 1000.0, 1)),
+                                           design.number(round(size.Height / 1000.0, 1)), where))
+    return lines
 
 
 # --- finding -------------------------------------------------------------
@@ -1046,8 +1146,152 @@ def insert_contents(doc, anchor, title=""):
                                                  else "at the start of the document")
 
 
-def run_tool(doc, name, arguments):
-    """Run one of Claude's editing tools. Returns a description of the edit."""
+def add_link(doc, text, url):
+    found = _find_one(doc, text)
+    url = url.strip()
+    if not url:
+        found.HyperLinkURL = ""
+        return 'Removed the link from "%s"' % _short(text)
+    problem = common.link_problem(url)
+    if problem:
+        raise DocumentError(problem)
+    found.HyperLinkURL = url
+    return 'Linked "%s" to %s' % (_short(text), url)
+
+
+def _text_width(doc, cursor):
+    """The width between the margins of the page the cursor is on, in 1/100 mm."""
+    style = doc.getStyleFamilies().getByName("PageStyles").getByName(cursor.PageStyleName or "Standard")
+    return style.Width - style.LeftMargin - style.RightMargin
+
+
+def _place_graphic(doc, graphic, prefix, anchor, position, width_cm, alignment):
+    """Make a new paragraph of its own for a graphic, before or after the anchor's paragraph (or at the
+    end), and the graphic to go in it, in line with the text so it moves with it. Returns (cursor in
+    the new paragraph, graphic, its name, the width asked for or 0, the room between the margins or 0
+    in a table)."""
+    if alignment not in ("left", "center", "right"):
+        raise DocumentError("alignment is left, center or right.")
+    cursor = _paragraph_cursor(doc, anchor) if anchor else None
+    if cursor is not None and cursor.TextFrame is not None:
+        raise DocumentError("The anchor is in a text box. Choose a paragraph in the body or a table.")
+    probe = cursor if cursor is not None else doc.getText().getEnd()
+    room = 0 if probe.TextTable is not None else _text_width(doc, probe)
+    width = int(width_cm * 1000) if width_cm else 0
+    if width and room and width > room:
+        raise DocumentError("That is wider than the text (%s cm). Give a width of at most that."
+                            % design.number(round(room / 1000.0, 1)))
+    if cursor is None:
+        cursor, _ = _document_end(doc)
+        style = None
+    else:
+        style = _follow_style(doc, cursor.ParaStyleName)
+        target = cursor.getText()
+        if position == "before":
+            cursor.gotoStartOfParagraph(False)
+            target.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
+            cursor.goLeft(1, False)
+        else:
+            cursor.gotoEndOfParagraph(False)
+            target.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
+    if style:
+        cursor.ParaStyleName = style
+    cursor.NumberingStyleName = ""
+    cursor.ParaAdjust = _ADJUST[alignment]
+    names = doc.getGraphicObjects()
+    number = 1
+    while names.hasByName("%s %d" % (prefix, number)):
+        number += 1
+    item = doc.createInstance("com.sun.star.text.TextGraphicObject")
+    item.Graphic = graphic
+    item.AnchorType = uno.Enum("com.sun.star.text.TextContentAnchorType", "AS_CHARACTER")
+    return cursor, item, "%s %d" % (prefix, number), width, room
+
+
+def _finish_graphic(cursor, item, name, width, ratio, description):
+    item.Size = pictures.awt_size(width, max(int(round(width * ratio)), 1))
+    cursor.getText().insertTextContent(cursor, item, False)
+    item.setName(name)
+    if description:
+        item.Description = description
+    return item
+
+
+def _where(anchor, position):
+    return '%s "%s"' % (position, _short(anchor)) if anchor else "at the end of the document"
+
+
+def insert_picture(doc, attached, number, anchor, position="after", width_cm=0, alignment="center",
+                   description=""):
+    entry = pictures.entry(attached, number)
+    graphic = pictures.load(entry)
+    if width_cm and not 0.5 <= width_cm <= 60:
+        raise DocumentError("width_cm is between 0.5 and 60 (0 for its own size).")
+    ratio = float(entry["height"]) / entry["width"] if entry["width"] else 1.0
+    cursor, item, name, width, room = _place_graphic(doc, graphic, "Picture", anchor, position, width_cm,
+                                                     alignment)
+    if not width:
+        width = pictures.size(entry, graphic, 0, room or 16000)[0]
+    _finish_graphic(cursor, item, name, width, ratio, description)
+    return 'Inserted picture %d (%s) as "%s" %s, %s cm wide' % (
+        number, entry["name"], name, _where(anchor, position), design.number(round(width / 1000.0, 1)))
+
+
+def insert_diagram(doc, svg, anchor, position="after", width_cm=0, alignment="center", description=""):
+    try:
+        drawing_width, drawing_height = diagram.check(svg)
+    except ValueError as problem:
+        raise DocumentError("The diagram wasn't added. " + str(problem))
+    if width_cm and not 2 <= width_cm <= 60:
+        raise DocumentError("width_cm is between 2 and 60 (0 for the text width).")
+    graphic = pictures.svg_graphic(svg)
+    ratio = drawing_height / drawing_width
+    cursor, item, name, width, room = _place_graphic(doc, graphic, "Diagram", anchor, position, width_cm,
+                                                     alignment)
+    if not width:
+        width = room or 16000
+    _finish_graphic(cursor, item, name, width, ratio, description)
+    return 'Drew "%s" %s, %s x %s cm' % (name, _where(anchor, position), design.number(round(width / 1000.0, 1)),
+                                        design.number(round(width * ratio / 1000.0, 1)))
+
+
+def delete_picture(doc, name):
+    graphics = doc.getGraphicObjects()
+    match = next((n for n in graphics.getElementNames() if n.lower() == name.strip().lower()), None)
+    if match is None:
+        raise DocumentError('There is no picture called "%s". The pictures are: %s.' % (
+            name, ", ".join(graphics.getElementNames()) or "none"))
+    item = graphics.getByName(match)
+    anchor = item.getAnchor()
+    text = anchor.getText()
+    cursor = text.createTextCursorByRange(anchor)
+    cursor.gotoStartOfParagraph(False)
+    cursor.gotoEndOfParagraph(True)
+    alone = not cursor.getString().replace("\ufffc", "").strip()
+    if alone and item.AnchorType.value == "AS_CHARACTER" and cursor.TextTable is None:
+        paragraph = cursor.createEnumeration().nextElement()
+        others = [c for c in _anchored(paragraph) if c != item]
+        if not others:
+            text.removeTextContent(paragraph)  # its own paragraph goes with it, so no empty line is left
+            return 'Deleted "%s" and its paragraph' % match
+    text.removeTextContent(item)
+    return 'Deleted "%s"' % match
+
+
+def _anchored(paragraph):
+    """The pictures and frames sitting in a paragraph's text."""
+    items = []
+    for portion in paragraph:
+        if portion.TextPortionType == "Frame":
+            contents = portion.createContentEnumeration("com.sun.star.text.TextContent")
+            while contents.hasMoreElements():
+                items.append(contents.nextElement())
+    return items
+
+
+def run_tool(doc, name, arguments, attached=()):
+    """Run one of Claude's editing tools. Returns a description of the edit. `attached` lists the pictures
+    the person added with the panel's Add picture button."""
     if name == "replace_text":
         return replace_text(doc, arguments["find"], arguments["replace"],
                             bool(arguments.get("replace_all")))
@@ -1095,4 +1339,16 @@ def run_tool(doc, name, arguments):
         return set_page_layout(doc, arguments.get("orientation", "keep"), arguments.get("columns", 0))
     if name == "insert_contents":
         return insert_contents(doc, arguments["anchor"], arguments.get("title", ""))
+    if name == "add_link":
+        return add_link(doc, arguments["text"], arguments["url"])
+    if name == "insert_picture":
+        return insert_picture(doc, attached, arguments["picture"], arguments["anchor"],
+                              arguments.get("position", "after"), arguments.get("width_cm", 0),
+                              arguments.get("alignment", "center"), arguments.get("description", ""))
+    if name == "insert_diagram":
+        return insert_diagram(doc, arguments["svg"], arguments["anchor"], arguments.get("position", "after"),
+                              arguments.get("width_cm", 0), arguments.get("alignment", "center"),
+                              arguments.get("description", ""))
+    if name == "delete_picture":
+        return delete_picture(doc, arguments["name"])
     raise DocumentError("There is no tool called %s." % name)

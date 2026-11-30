@@ -14,9 +14,10 @@ from com.sun.star.drawing.TextVerticalAdjust import BOTTOM, TOP, CENTER as MIDDL
 from com.sun.star.drawing.LineStyle import NONE as LINE_NONE, SOLID as LINE_SOLID
 from com.sun.star.style.ParagraphAdjust import CENTER, LEFT, RIGHT
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
-from com.sun.star.util import XCloseListener
 
-from claude_lo import chat, design, outline
+from claude_lo import calc, chat, common, design, outline, pictures
+from claude_lo.undo import (RELEASERS as _RELEASERS, Action as _Action,  # noqa: F401
+                             Releaser as _Releaser, keep as _keep, record as _record)
 from claude_lo.common import DocumentError, ON_OFF, begin_undo, end_undo, short, tool  # noqa: F401
 
 NAME = "Impress"
@@ -29,7 +30,8 @@ CHOICES = (
 TAGS = {chat.CONTEXT_SELECTION: "impress_selection", chat.CONTEXT_DOCUMENT: "impress_deck"}
 WELCOME = ("Ask about your presentation, or tell me what to change. I can edit slide text and "
            "speaker notes, add, delete, move and duplicate slides, and style the deck: "
-           "backgrounds, fonts, colours, shapes, transitions and animations.")
+           "backgrounds, fonts, colours, shapes, tables, charts, your pictures, links, transitions "
+           "and animations.")
 SUPPORTS_INSERT = False
 SUPPORTS_TRACKING = False
 
@@ -85,8 +87,7 @@ an error, read it, adjust and try again. After editing, say briefly what you \
 changed.
 
 Styling. You can set backgrounds, fonts, sizes and colours, and draw shapes. \
-You can't insert images or charts, and you can't see the slide, so work from \
-the numbers. Colours are hex codes such as #0A1020. A \
+You can't see the slide, so work from the numbers. Colours are hex codes such as #0A1020. A \
 [Theme: ...] line shows the deck's current background and title and body \
 styles, and each slide lists its title, body and drawn shapes with position and \
 size as percentages of the slide (x and y from the top-left corner, 0 to 100). \
@@ -106,7 +107,12 @@ arrow tabs, rings and arcs, and any shape can have a gradient at any angle, a \
 glow, a soft shadow and a rotation. Slides can have a transition \
 (set_transition) and shapes can have entrance animations (add_animation: \
 appear, fade, wipe, fly_in; clear_animations removes them); the slide view \
-lists both. Say plainly what you could not do, such as images.
+lists both. A [Pictures attached: ...] line in the person's message lists \
+pictures they added with the panel's Add picture button: place one with \
+insert_picture (slide 0 puts it on every slide, as for a logo). add_table puts a \
+real table on a slide and add_chart a chart of numbers you give; style both in \
+the deck's palette. add_link turns slide text into a web or email link. Say \
+plainly what you could not do.
 
 Designing a deck. When the person asks for a new deck, a theme or a restyle, \
 design it as a professional presentation designer would; for smaller edits, \
@@ -320,9 +326,55 @@ TOOLS = [
          required=["slide", "shape", "effect"]),
     tool("clear_animations", "Remove every animation from a slide, or from every slide with slide 0.",
          {"slide": _SLIDE_OR_ALL}),
-    tool("delete_shape", "Delete a shape drawn earlier. Title and body placeholders can't be deleted.",
+    tool("delete_shape", "Delete a shape, picture, table or chart. Title and body placeholders can't be deleted.",
          {"slide": _SLIDE_OR_ALL,
           "name": {"type": "string", "description": "The shape's name as listed on the slide."}}),
+    tool("insert_picture",
+         "Place a picture the person attached with the panel's Add picture button. It keeps its shape: give its "
+         "width and the height follows. Move or resize it later with edit_shape.",
+         {"slide": _SLIDE_OR_ALL,
+          "picture": {"type": "integer", "description": "The picture's number from the [Pictures attached] line."},
+          "name": {"type": "string", "description": "A short unique name, such as logo."},
+          "x": _PERCENT, "y": _PERCENT, "width": _PERCENT,
+          "description": {"type": "string", "description": "A short description for screen readers."}},
+         required=["slide", "picture", "name", "x", "y", "width"]),
+    tool("add_table",
+         "Add a table to a slide. The first row is the header. Only the colours you give change; the rest keeps "
+         "LibreOffice's table design.",
+         {"slide": _SLIDE, "name": {"type": "string", "description": "A short unique name."},
+          "rows": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}, "description": (
+              "The rows, top to bottom, each a list of cell texts. Every row has the same number of cells.")},
+          "x": _PERCENT, "y": _PERCENT, "width": _PERCENT, "height": _PERCENT,
+          "header_fill": _HEX, "header_text_color": _HEX,
+          "band_fill": {"type": "string", "description": "A hex colour for every second body row."},
+          "body_fill": {"type": "string", "description": "A hex colour for the other body rows."},
+          "text_color": {"type": "string", "description": "A hex colour for the body text."},
+          "font": {"type": "string", "description": "A font name such as Liberation Sans."},
+          "font_size": {"type": "number", "description": "Text size in points. Default 18."}},
+         required=["slide", "name", "rows", "x", "y", "width", "height"]),
+    tool("add_chart",
+         "Add a chart of numbers you give, such as results or costs. It sits on a white panel.",
+         {"slide": _SLIDE, "name": {"type": "string", "description": "A short unique name."},
+          "kind": {"type": "string", "enum": ["column", "bar", "line", "pie", "area"]},
+          "rows": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}, "description": (
+              "A table of the data: the first row is an empty cell then the series names, and each other row a "
+              "category then one number per series, as in [[\"\", \"2025\", \"2026\"], [\"Term 1\", \"40\", "
+              "\"52\"]].")},
+          "x": _PERCENT, "y": _PERCENT, "width": _PERCENT, "height": _PERCENT,
+          "title": {"type": "string", "description": "The chart's title. Empty: none."},
+          "colors": {"type": "array", "items": {"type": "string"}, "description": (
+              "Hex colours for the series in order; for a pie chart, for the slices.")},
+          "legend": {"type": "boolean", "description": "Default true."},
+          "x_axis_title": {"type": "string", "description": "Title under the category axis."},
+          "y_axis_title": {"type": "string", "description": "Title beside the value axis, with units."}},
+         required=["slide", "name", "kind", "rows", "x", "y", "width", "height"]),
+    tool("add_link",
+         "Turn a piece of slide text into a link to a web page or an email address, or turn a link back into "
+         "plain text.",
+         {"slide": _SLIDE_OR_ALL,
+          "text": {"type": "string", "description": "The exact text, within one paragraph. It must match once."},
+          "url": {"type": "string", "description": (
+              "https://..., http://... or mailto:name@example.com. Empty string: make the linked text plain again.")}}),
 ]
 
 
@@ -369,6 +421,13 @@ def _is_table(shape):
 
 def _is_group(shape):
     return _shape_type(shape).endswith("GroupShape")
+
+
+def _is_chart(shape):
+    try:
+        return shape.CLSID.lower() == calc.CHART_CLSID
+    except Exception:
+        return False
 
 
 def _iter_shapes(shapes):
@@ -425,9 +484,11 @@ def _slide_parts(page):
                          for c in range(model.getColumns().getCount())]
                 rows.append(" | ".join(cells))
             others.append("[Table] " + " // ".join(rows))
-        elif kind in _EXTRA_KINDS:
+        elif kind in _EXTRA_KINDS and not shape.Name:
             label = _EXTRA_KINDS[kind]
             extras[label] = extras.get(label, 0) + 1
+        elif kind in _EXTRA_KINDS:
+            pass  # named pictures and charts are listed under Shapes
         elif shape.supportsService("com.sun.star.drawing.Text") and shape.getString().strip():
             others.append(shape.getString())
         elif kind != _TITLE and kind not in _BODY_TYPES and not shape.Name:
@@ -474,12 +535,18 @@ def _shape_lines(page, placeholders=True):
             label, word = "title", "placeholder"
         elif kind in _BODY_TYPES:
             label, word = "body", "placeholder"
-        elif (kind in _IGNORED or kind in _EXTRA_KINDS or kind == _NOTES or _is_table(shape)
-              or _is_group(shape) or not shape.Name):
+        elif (kind in _IGNORED or kind == _NOTES or _is_group(shape) or not shape.Name
+              or (kind in _EXTRA_KINDS and _is_placeholder(shape))):
             continue
         else:
             label = shape.Name
             word = _KIND_WORDS.get(kind.split(".")[-1], "shape")
+            if _is_table(shape):
+                word = "table"
+            elif kind.endswith("GraphicObjectShape"):
+                word = "picture"
+            elif kind.endswith("OLE2Shape"):
+                word = "chart" if _is_chart(shape) else "object"
             if kind.endswith("CustomShape"):
                 word = _GEOMETRY_WORDS.get(_geometry_type(shape), "shape")
             elif word == "rectangle" and shape.getPropertyValue("CornerRadius"):
@@ -694,49 +761,6 @@ class _TextUndo(unohelper.Base, XUndoAction):
 
     def release(self):
         self.text = self.before = self.after = None
-
-
-class _Releaser(unohelper.Base, XCloseListener):
-    """Lets go of the shapes, pages and texts one document's undo actions hold when it closes.
-
-    When LibreOffice drops a Python undo action, a background thread frees it later, which can be
-    after the document is gone. Freeing a shape then crashes LibreOffice 26.2, so the references
-    are dropped here instead, while the document still exists."""
-
-    def __init__(self, doc):
-        self.doc, self.actions = doc, []
-
-    def queryClosing(self, event, ownership):
-        pass
-
-    def notifyClosing(self, event):
-        self.release()
-
-    def disposing(self, event):
-        self.release()
-
-    def release(self):
-        actions, self.actions, self.doc = self.actions, [], None
-        for action in actions:
-            action.release()
-        if self in _RELEASERS:
-            _RELEASERS.remove(self)
-
-
-_RELEASERS = []
-
-
-def _keep(doc, action):
-    """Add an undo action to the document, to be released when the document closes."""
-    doc.getUndoManager().addUndoAction(action)
-    for releaser in _RELEASERS:
-        if releaser.doc == doc:
-            break
-    else:
-        releaser = _Releaser(doc)
-        doc.addCloseListener(releaser)
-        _RELEASERS.append(releaser)
-    releaser.actions.append(action)
 
 
 def _tracked(doc, texts, change):
@@ -1151,41 +1175,6 @@ def move_slide(doc, slide, after_slide):
 #
 # Like text, none of these changes is in LibreOffice's undo list when it is made through
 # the API, and adding a shape isn't either. Each tool adds its own undo action.
-
-class _Action(unohelper.Base, XUndoAction):
-    """An undo step made of two functions."""
-
-    Title = "Claude"
-
-    def __init__(self, undo, redo):
-        self._undo, self._redo = undo, redo
-
-    def getTitle(self):
-        return self.Title
-
-    def undo(self):
-        try:
-            self._undo()
-        except Exception:
-            traceback.print_exc()
-
-    def redo(self):
-        try:
-            self._redo()
-        except Exception:
-            traceback.print_exc()
-
-    def release(self):
-        self._undo = self._redo = _nothing
-
-
-def _nothing():
-    pass
-
-
-def _record(doc, undo, redo):
-    _keep(doc, _Action(undo, redo))
-
 
 def _read(obj, names):
     values = {}
@@ -1607,20 +1596,22 @@ def _drop_effects(doc, page, shape):
         delay.removeChild(effect)
     for click in _children(main):
         if all(not _children(delay) for delay in _children(click)):
-            main.removeChild(click)
+            _detach(page, None, click)
             emptied.append(click)
 
+    # LibreOffice replaces a main sequence left empty with a new one, so the click groups go back into the
+    # slide's main sequence as it is then, not the one held here (found through the panel, 27 November 2026).
     def undo():
-        for click in emptied:
-            main.appendChild(click)
         for delay, effect in removed:
             delay.appendChild(effect)
+        for click in emptied:
+            _attach(page, None, click)
 
     def redo():
         for delay, effect in removed:
             delay.removeChild(effect)
         for click in emptied:
-            main.removeChild(click)
+            _detach(page, None, click)
 
     _record(doc, undo, redo)
 
@@ -1636,6 +1627,240 @@ def delete_shape(doc, slide, name):
         _drop_effects(doc, page, shape)
         page.remove(shape)  # LibreOffice records this one itself
     return 'Deleted shape "%s" from %s' % (name, "the master slide" if slide == 0 else "slide %d" % slide)
+
+
+# --- pictures, tables, charts and links -----------------------------------------------
+
+def _new_name(pages, name, where):
+    name = name.strip()
+    if not name or name in ("title", "body"):
+        raise DocumentError('Give it a short unique name (not "title" or "body").')
+    for page in pages:
+        for i in range(page.getCount()):
+            if page.getByIndex(i).Name == name:
+                raise DocumentError('There is already a shape called "%s" on %s. Choose another name.' % (name, where))
+    return name
+
+
+def _added(doc, made):
+    """Record shapes just added, so Undo removes them and Redo puts the same shapes back."""
+    def undo():
+        for page, shape in made:
+            try:
+                page.remove(shape)
+            except Exception:
+                traceback.print_exc()
+
+    def redo():
+        for page, shape in made:
+            page.add(shape)
+
+    _record(doc, undo, redo)
+
+
+def insert_picture(doc, attached, slide, number, name, x, y, width, description=""):
+    entry = pictures.entry(attached, number)
+    graphic = pictures.load(entry)
+    pages = _holders(doc, slide)
+    where = "the master slide (every slide)" if slide == 0 else "slide %d" % slide
+    name = _new_name(pages, name, where)
+    made = []
+    for page in pages:
+        units = design.to_units(width, page.Width)
+        height = design.to_percent(pictures.size(entry, graphic, units, units)[1], page.Height)
+        position, size = _box(page, x, y, width, height)
+        shape = doc.createInstance("com.sun.star.drawing.GraphicObjectShape")
+        page.add(shape)
+        try:
+            shape.Graphic = graphic
+            shape.Name = name
+            if description:
+                shape.Description = description
+            shape.setSize(size)
+            shape.setPosition(position)
+        except BaseException:
+            page.remove(shape)
+            for done_page, done in made:
+                done_page.remove(done)
+            raise
+        made.append((page, shape))
+    _added(doc, made)
+    return 'Inserted picture %d (%s) as "%s" on %s at %s, %s, %s wide and %s high' % (
+        number, entry["name"], name, where, design.number(x), design.number(y), design.number(width),
+        design.number(round(height, 1)))
+
+
+def _check_rows(rows):
+    if not rows or not rows[0] or any(len(row) != len(rows[0]) for row in rows):
+        raise DocumentError("Give at least one row, and the same number of cells in every row.")
+    if len(rows) * len(rows[0]) > 400:
+        raise DocumentError("That is too much for one slide (at most 400 cells). Split it over slides.")
+
+
+def add_table(doc, slide, name, rows, x, y, width, height, header_fill="", header_text_color="", band_fill="",
+              body_fill="", text_color="", font="", font_size=0):
+    _check_rows(rows)
+    page = _page(doc, slide)
+    name = _new_name([page], name, "slide %d" % slide)
+    position, size = _box(page, x, y, width, height)
+    colours = {key: _colour(value) for key, value in (("header", header_fill), ("header_text", header_text_color),
+                                                      ("band", band_fill), ("body", body_fill),
+                                                      ("text", text_color)) if value}
+    if font_size and not 6 <= font_size <= 72:
+        raise DocumentError("font_size is between 6 and 72 points.")
+    shape = doc.createInstance("com.sun.star.drawing.TableShape")
+    page.add(shape)
+    try:
+        shape.Name = name
+        model = shape.Model
+        if len(rows[0]) > 1:
+            model.getColumns().insertByIndex(0, len(rows[0]) - 1)
+        if len(rows) > 1:
+            model.getRows().insertByIndex(0, len(rows) - 1)
+        shape.setPosition(position)
+        shape.setSize(size)
+        for r, row in enumerate(rows):
+            for c, value in enumerate(row):
+                cell = model.getCellByPosition(c, r)
+                cell.setString(value)
+                values = {"CharHeight": float(font_size or 18)}
+                if font:
+                    values["CharFontName"] = font
+                fill = colours.get("header") if r == 0 else (
+                    colours.get("band") if r % 2 == 0 and "band" in colours else colours.get("body"))
+                if fill is not None:
+                    values.update(FillStyle=SOLID, FillColor=fill)
+                colour = colours.get("header_text") if r == 0 else colours.get("text")
+                if colour is not None:
+                    values["CharColor"] = colour
+                if r == 0:
+                    values["CharWeight"] = 150.0
+                _write(cell, values, strict=True)
+    except BaseException:
+        page.remove(shape)
+        raise
+    _added(doc, [(page, shape)])
+    return 'Added table "%s" (%d rows, %d columns) to slide %d at %s, %s, size %s x %s' % (
+        name, len(rows), len(rows[0]), slide, design.number(x), design.number(y), design.number(width),
+        design.number(height))
+
+
+def _chart_numbers(rows):
+    """(series names, categories, values) from a table whose first row names the series."""
+    _check_rows(rows)
+    if len(rows) < 2 or len(rows[0]) < 2:
+        raise DocumentError("Give a header row of series names and at least one row of numbers, as in "
+                            '[["", "2026"], ["Term 1", "40"]].')
+    values = []
+    for row in rows[1:]:
+        numbers = []
+        for value in row[1:]:
+            try:
+                numbers.append(float(str(value).replace(",", "").replace("$", "").replace("%", "").strip()))
+            except ValueError:
+                raise DocumentError('"%s" in the row for %s isn\'t a number.' % (value, row[0]))
+        values.append(tuple(numbers))
+    return tuple(rows[0][1:]), tuple(row[0] for row in rows[1:]), tuple(values)
+
+
+def add_chart(doc, slide, name, kind, rows, x, y, width, height, title="", colors=(), legend=True,
+              x_axis_title="", y_axis_title=""):
+    if kind not in ("column", "bar", "line", "pie", "area"):
+        raise DocumentError("kind is column, bar, line, pie or area.")
+    series, categories, values = _chart_numbers(rows)
+    for colour in colors:
+        _colour(colour)
+    page = _page(doc, slide)
+    name = _new_name([page], name, "slide %d" % slide)
+    position, size = _box(page, x, y, width, height)
+    shape = doc.createInstance("com.sun.star.drawing.OLE2Shape")
+    page.add(shape)
+    try:
+        shape.CLSID = calc.CHART_CLSID
+        shape.Name = name
+        shape.setPosition(position)
+        shape.setSize(size)
+        chart = shape.Model
+        if chart is None:
+            raise DocumentError("LibreOffice couldn't make a chart here.")
+        chart.setDiagram(chart.createInstance("com.sun.star.chart." + calc.DIAGRAMS[kind]))
+        if kind == "bar":
+            chart.getDiagram().Vertical = True
+        data = chart.getData()
+        data.setData(values)
+        data.setRowDescriptions(categories)
+        data.setColumnDescriptions(series)
+        chart.HasMainTitle = bool(title)
+        if title:
+            chart.Title.String = title
+        chart.HasLegend = bool(legend)
+        calc.style_chart(chart, kind, list(colors), x_axis_title, y_axis_title)
+    except BaseException:
+        page.remove(shape)
+        raise
+    _added(doc, [(page, shape)])
+    return 'Added a %s chart "%s" of %d categor%s to slide %d at %s, %s, size %s x %s' % (
+        kind, name, len(categories), "y" if len(categories) == 1 else "ies", slide, design.number(x),
+        design.number(y), design.number(width), design.number(height))
+
+
+def _field_at(frame, index, offset):
+    """The text field (a link, a page number) at a cursor offset in a paragraph, or None."""
+    enum = frame.createEnumeration()
+    for _ in range(index + 1):
+        paragraph = enum.nextElement()
+    steps = 0
+    for portion in paragraph:
+        if portion.TextPortionType == "TextField":
+            if steps == offset:
+                return portion.TextField
+            steps += 1
+        else:
+            steps += outline.utf16_len(portion.getString())
+    return None
+
+
+def _is_link(field):
+    return field is not None and (field.supportsService("com.sun.star.text.TextField.URL")
+                                  or field.supportsService("com.sun.star.text.textfield.URL"))
+
+
+def add_link(doc, slide, text, url):
+    _require_normal_view(doc, "edit slide text")
+    url = url.strip()
+    if url:
+        problem = common.link_problem(url)
+        if problem:
+            raise DocumentError(problem)
+    hits = _targets(doc, slide, text)
+    _single(hits, text, False)
+    number, frame, index, offset, length = hits[0]
+    field = _field_at(frame, index, offset) if length == 1 else None  # a field is one step for a cursor
+    old_url = field.URL if _is_link(field) else ""
+    if field is not None and not old_url:
+        raise DocumentError('"%s" is a field, not text that can be linked.' % short(text))
+    if not url and not old_url:
+        raise DocumentError('"%s" isn\'t a link.' % short(text))
+    if url and old_url:
+        raise DocumentError('"%s" is already a link. Make it plain first with an empty url, then link it.'
+                            % short(text))
+
+    def link(address):
+        cursor = _cursor_for(frame, index, offset, outline.utf16_len(text))
+        made = doc.createInstance("com.sun.star.text.TextField.URL")
+        made.URL, made.Representation = address, text
+        frame.insertTextContent(cursor, made, True)
+
+    def plain():
+        _cursor_for(frame, index, offset, 1).setString(text)
+
+    if url:
+        link(url)
+        _record(doc, plain, lambda: link(url))
+        return 'Linked "%s" on slide %d to %s' % (short(text), number, url)
+    plain()
+    _record(doc, lambda: link(old_url), plain)
+    return 'Made "%s" on slide %d plain text again' % (short(text), number)
 
 
 # --- slide transitions and shape animations ----------------------------------------
@@ -2055,8 +2280,17 @@ def _page_items(page, master):
     for index in range(page.getCount()):
         shape = page.getByIndex(index)
         kind = _shape_type(shape)
-        if (kind in _IGNORED or kind in _EXTRA_KINDS or kind == _NOTES or _is_table(shape)
-                or _is_group(shape) or (master and _is_placeholder(shape))):
+        if (kind in _IGNORED or kind == _NOTES or _is_group(shape) or (master and _is_placeholder(shape))
+                or (kind in _EXTRA_KINDS and _is_placeholder(shape))):
+            continue
+        if kind in _EXTRA_KINDS or _is_table(shape):
+            # A picture, chart or table has no text of its own to check here, but it hides text behind it.
+            try:
+                box = _box_of(shape)
+            except Exception:
+                continue
+            items.append({"shape": shape, "kind": kind, "text": "", "box": box, "bound": box, "fill": [],
+                          "paint": None, "label": "", "text_only": False, "solid": True})
             continue
         try:
             text = shape.getString().strip() if shape.supportsService("com.sun.star.drawing.Text") else ""
@@ -2109,9 +2343,10 @@ def _page_problems(where, page, master, background):
                     if shared > 0.05 * design.area(item["bound"]):
                         name = '"%s"' % short(other["shape"].Name, 40) if other["shape"].Name else "a shape"
                         found.append((("covered",) + key + (name,),
-                                      '%s: %s is in front of the text of %s and hides part of it. Move it, '
-                                      'or delete it and add it again with layer "back".'
-                                      % (where, name, item["label"])))
+                                      '%s: %s is in front of the text of %s and hides part of it. %s'
+                                      % (where, name, item["label"],
+                                         "Move one of them, or make one smaller." if other.get("solid") else
+                                         'Move it, or delete it and add it again with layer "back".')))
         try:
             colour = item["shape"].getPropertyValue("CharColor")
         except Exception:
@@ -2161,8 +2396,9 @@ def layout_problems(doc):
     return unique
 
 
-def run_tool(doc, name, arguments):
-    """Run one of Claude's editing tools. Returns a description of the edit."""
+def run_tool(doc, name, arguments, attached=()):
+    """Run one of Claude's editing tools. Returns a description of the edit. `attached` lists the pictures
+    the person added with the panel's Add picture button."""
     a = arguments
     if name == "replace_text":
         return replace_text(doc, a["slide"], a["find"], a["replace"], bool(a.get("replace_all")))
@@ -2212,6 +2448,20 @@ def run_tool(doc, name, arguments):
                              a.get("trigger", "on_click"), a.get("duration", 0))
     if name == "clear_animations":
         return clear_animations(doc, a["slide"])
+    if name == "insert_picture":
+        return insert_picture(doc, attached, a["slide"], a["picture"], a["name"], a["x"], a["y"], a["width"],
+                              a.get("description", ""))
+    if name == "add_table":
+        return add_table(doc, a["slide"], a["name"], [list(row) for row in a["rows"]], a["x"], a["y"], a["width"],
+                         a["height"], a.get("header_fill", ""), a.get("header_text_color", ""),
+                         a.get("band_fill", ""), a.get("body_fill", ""), a.get("text_color", ""),
+                         a.get("font", ""), a.get("font_size", 0))
+    if name == "add_chart":
+        return add_chart(doc, a["slide"], a["name"], a["kind"], [list(row) for row in a["rows"]], a["x"], a["y"],
+                         a["width"], a["height"], a.get("title", ""), list(a.get("colors", [])),
+                         a.get("legend", True), a.get("x_axis_title", ""), a.get("y_axis_title", ""))
+    if name == "add_link":
+        return add_link(doc, a["slide"], a["text"], a["url"])
     raise DocumentError("There is no tool called %s." % name)
 
 

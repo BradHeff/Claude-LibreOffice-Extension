@@ -2,6 +2,8 @@
 
 import re
 
+from claude_lo import common
+
 MAX_COLUMNS = 16384
 MAX_ROWS = 1048576
 MAX_CELL_TEXT = 500
@@ -109,6 +111,7 @@ def number_text(value):
 
 _RISKY_FUNCTIONS = re.compile(r"\b(WEBSERVICE|DDE|FILTERXML)\s*\(", re.I)
 _EXTERNAL_REFERENCE = re.compile(r"'(?:file|https?|ftp):[^']*'\s*#", re.I)
+_HYPERLINK = re.compile(r'\bHYPERLINK\s*\(\s*("(?:[^"]|"")*")?', re.I)
 
 
 def risky_formula(text):
@@ -121,6 +124,12 @@ def risky_formula(text):
         return "%s can contact another machine, so it isn't allowed in formulas Claude writes." % found.group(1).upper()
     if _EXTERNAL_REFERENCE.search(text):
         return "A reference to another file isn't allowed in formulas Claude writes."
+    for found in _HYPERLINK.finditer(text):
+        address = found.group(1)
+        if address is None or common.link_problem(address[1:-1].replace('""', '"')):
+            return ('HYPERLINK needs a web or email address in double quotes as its first argument, such as '
+                    '=HYPERLINK("https://example.com";"Our website"). Only https://, http:// and mailto: '
+                    'addresses are allowed.')
     return ""
 
 

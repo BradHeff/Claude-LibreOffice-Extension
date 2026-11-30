@@ -1,5 +1,7 @@
 """Pieces shared by every app adapter (Writer, Calc, Impress). Runs inside LibreOffice."""
 
+import re
+
 UNDO_TITLE = "Claude"
 
 
@@ -70,6 +72,18 @@ def check_arguments(definition, arguments):
             wanted = rule["items"].get("type")
             if not all(_type_ok(item, wanted) for item in value):
                 raise DocumentError('%s: every item of "%s" must be a %s.' % (name, key, wanted))
+
+
+_LINK = re.compile(r"^(https?://[^\s\"'<>]+|mailto:[^\s\"'<>@]+@[^\s\"'<>@]+)$", re.I)
+
+
+def link_problem(url):
+    """Why a link address is refused, or "" when it is fine. Only web and email addresses are allowed: a
+    link to a file or a macro could do something unexpected when the person clicks it."""
+    if not _LINK.match(url.strip()):
+        return ("A link must be a web address starting with https:// or http://, or an email address "
+                "starting with mailto:.")
+    return ""
 
 
 ON_OFF = {"type": "string", "enum": ["keep", "on", "off"]}

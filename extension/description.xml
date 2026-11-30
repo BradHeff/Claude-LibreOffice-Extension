@@ -1,8 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<description xmlns="http://openoffice.org/extensions/description/2006">
+<description xmlns="http://openoffice.org/extensions/description/2006"
+             xmlns:xlink="http://www.w3.org/1999/xlink">
   <identifier value="io.github.bradheff.claude-libreoffice"/>
-  <version value="0.10.0"/>
+  <version value="0.11.0"/>
   <display-name>
     <name lang="en">Claude for LibreOffice (unofficial)</name>
   </display-name>
+  <icon>
+    <default xlink:href="icons/logo.png"/>
+  </icon>
 </description>

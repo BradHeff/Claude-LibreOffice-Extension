@@ -11,6 +11,7 @@ the thumb, and selecting all shows a highlight). "Show earlier" switches to the
 full history.
 """
 
+import os
 import threading
 import time
 import traceback
@@ -26,7 +27,7 @@ from com.sun.star.lang import XComponent, XServiceInfo
 from com.sun.star.ui import XSidebarPanel, XToolPanel, XUIElement, XUIElementFactory
 from com.sun.star.ui.UIElementType import TOOLPANEL
 
-from claude_lo import api, apps, chat, common, outline, render, writer
+from claude_lo import api, apps, chat, common, outline, pictures, render, writer
 from claude_lo.settings import Settings
 
 IMPLEMENTATION_NAME = "io.github.bradheff.claude_libreoffice.PanelFactory"
@@ -112,10 +113,16 @@ class ClaudePanel(unohelper.Base, XUIElement, XToolPanel, XSidebarPanel, XCompon
         self._busy = False
         self._disposed = False
         self._undo_doc = None
+        self._undo_app = None
         self._tracking_before = None
         self._edits = 0
-        self._not_undone = 0  # edits LibreOffice can't undo, such as frozen rows
         self._undo_steps = 0  # the undo history's length before this turn's first edit
+        # Pictures added with the Add picture button, for this chat. Claude is told about the ones after
+        # the first `_announced` with the next message; the files themselves are never sent.
+        self._pictures = []
+        self._announced = 0
+        self._announcing = 0
+        self._picks = 0
         self._usage = {}
         self._baseline = None  # the layout problems the file had before this turn's first edit
         self._layout_left = 0
@@ -230,6 +237,10 @@ class ClaudePanel(unohelper.Base, XUIElement, XToolPanel, XSidebarPanel, XCompon
         self.context.addItems(tuple(label for _, label in self.app.CHOICES), 0)
         self.context.selectItemPos(0, True)
         self.send = self._button("send", "Send", primary=True)
+        self.add_picture = self._button("picture", "Add picture")
+        self.picture_note = self._control("picture_note", "FixedText", Label="", TextColor=colours["muted"],
+                                          BackgroundColor=colours["bg"],
+                                          HelpText="Pictures Claude can place. Only their names and sizes are sent.")
         self.insert = self._button("insert", "Insert at cursor")
         self.replace = self._button("replace", "Replace selection")
         self.status = self._control("status", "FixedText", MultiLine=True, Label="",
@@ -292,6 +303,10 @@ class ClaudePanel(unohelper.Base, XUIElement, XToolPanel, XSidebarPanel, XCompon
         y -= gap + row
         self.context.setPosSize(gap, y, inner - send_width - gap, row, flags)
         self.send.setPosSize(gap + inner - send_width, y, send_width, row, flags)
+        y -= gap + row
+        picture_width = min(110, inner // 2)
+        self.add_picture.setPosSize(gap, y, picture_width, row, flags)
+        self.picture_note.setPosSize(gap + picture_width + gap, y + 6, inner - picture_width - gap, row - 6, flags)
         y -= gap + 84
         self.input.setPosSize(gap, y, inner, 84, flags)
         y -= 4 + 20
@@ -382,6 +397,8 @@ class ClaudePanel(unohelper.Base, XUIElement, XToolPanel, XSidebarPanel, XCompon
                 self._redraw()
             elif command == "settings":
                 self._open_settings()
+            elif command == "picture":
+                self._choose_picture()
         except common.DocumentError as error:
             self._set_status(str(error))
         except Exception:
@@ -411,6 +428,7 @@ class ClaudePanel(unohelper.Base, XUIElement, XToolPanel, XSidebarPanel, XCompon
         self._busy = busy
         self.send.getModel().Label = "Stop" if busy else "Send"
         self._enable("new", not busy)
+        self._enable("picture", not busy)
         self._enable("earlier", not busy and len(self._turns) > 1)
         self.earlier.getModel().Label = "Show latest" if self._show_all else "Show earlier"
         has_reply = bool(self._last_reply) and not busy
@@ -592,8 +610,12 @@ class ClaudePanel(unohelper.Base, XUIElement, XToolPanel, XSidebarPanel, XCompon
             note = app.context_note(kind, text) if text.strip() else ""
             if not text.strip():
                 kind = chat.CONTEXT_NONE
+        message = question
+        if len(self._pictures) > self._announced:
+            message += "\n\n" + pictures.describe(self._pictures[self._announced:])
+            note = (note + "  ·  " if note else "") + ", ".join(p["name"] for p in self._pictures[self._announced:])
         try:
-            self.conversation.add_user(question, kind, text, app.TAGS)
+            self.conversation.add_user(message, kind, text, app.TAGS)
         except chat.ContextTooLarge as error:
             self._set_status(str(error))
             return
@@ -603,7 +625,7 @@ class ClaudePanel(unohelper.Base, XUIElement, XToolPanel, XSidebarPanel, XCompon
         self._show_all = False
         self._pending = ""
         self._edits = 0
-        self._not_undone = 0
+        self._announcing = len(self._pictures)
         self._baseline = None
         self._layout_left = 0
         self._cancel.clear()
@@ -696,14 +718,13 @@ class ClaudePanel(unohelper.Base, XUIElement, XToolPanel, XSidebarPanel, XCompon
                     traceback.print_exc()
             self._undo_steps = len(doc.getUndoManager().getAllUndoActionTitles())
             common.begin_undo(doc)
-            self._undo_doc = doc
+            self._undo_doc, self._undo_app = doc, self.app
             if self.app.SUPPORTS_TRACKING and self.settings.track_changes():
-                self._tracking_before = writer.set_tracking(doc, True)
-        outcome = self.app.run_tool(doc, name, arguments)
+                self._tracking_before = self.app.set_tracking(doc, True)
+        outcome = self.app.run_tool(doc, name, arguments, self._pictures)
         result, note = outcome if isinstance(outcome, tuple) else (outcome, outcome)
         if not reads:
             self._edits += 1
-            self._not_undone += name in getattr(self.app, "NOT_UNDONE_TOOLS", ())
         self._flush()
         self._turns[-1]["items"].append(("edit", note))
         self._note(note)
@@ -773,11 +794,19 @@ class ClaudePanel(unohelper.Base, XUIElement, XToolPanel, XSidebarPanel, XCompon
         self._stream_text(delta)
 
     def _finish(self, result, reply, error):
-        tracked, steps = False, 1
+        tracked, stays_on, steps = False, False, 1
         if self._undo_doc is not None:
             try:
+                finish = getattr(self._undo_app, "finish_turn", None)
+                if finish is not None and not self._disposed:
+                    try:
+                        for text in finish(self._undo_doc):  # part of the turn's undo step
+                            self._add_note(text, error=text.startswith("Couldn't"))
+                    except Exception:
+                        traceback.print_exc()
                 if self._tracking_before is not None:
-                    writer.set_tracking(self._undo_doc, self._tracking_before)
+                    self._undo_app.set_tracking(self._undo_doc, self._tracking_before)
+                    stays_on = getattr(self._undo_app, "TRACKING_STAYS_ON", False) and not self._tracking_before
                     self._tracking_before = None
                     tracked = True
                 common.end_undo(self._undo_doc)
@@ -785,7 +814,7 @@ class ClaudePanel(unohelper.Base, XUIElement, XToolPanel, XSidebarPanel, XCompon
                 steps = len(self._undo_doc.getUndoManager().getAllUndoActionTitles()) - self._undo_steps
             except Exception:
                 traceback.print_exc()
-            self._undo_doc = None
+            self._undo_doc = self._undo_app = None
         if self._disposed:
             return
         self._flush()
@@ -796,11 +825,10 @@ class ClaudePanel(unohelper.Base, XUIElement, XToolPanel, XSidebarPanel, XCompon
                 self._edits, "" if self._edits == 1 else "s", self.app.NOUN,
                 ("it" if self._edits == 1 else "them") + (" in %d steps" % steps if steps > 1 else
                                                           " in one step" if self._edits > 1 else ""))
-            if self._not_undone:
-                undo_hint += " Undo doesn't reverse %s (see the transcript)." % (
-                    "one of them" if self._not_undone == 1 else "%d of them" % self._not_undone)
             if tracked:
                 undo_hint += " They are tracked changes: accept or reject them in Edit > Track Changes."
+                if stays_on:
+                    undo_hint += " Recording stays on, because in Calc turning it off removes the change marks."
         if result is not None and result.stop_reason == "refusal":
             error = "Claude declined this request. Try rewording it."
         elif result is not None and not reply and not self._edits:
@@ -811,6 +839,7 @@ class ClaudePanel(unohelper.Base, XUIElement, XToolPanel, XSidebarPanel, XCompon
             self._note(error, error=True)
             self._set_status(error + undo_hint)
         else:
+            self._announced = self._announcing  # Claude has been told about these pictures
             if reply:
                 self._last_reply = reply
             status = "Done."
@@ -838,9 +867,47 @@ class ClaudePanel(unohelper.Base, XUIElement, XToolPanel, XSidebarPanel, XCompon
         self.conversation.reset()
         self._turns = []
         self._last_reply = ""
+        self._pictures, self._announced, self._announcing = [], 0, 0
+        self._show_pictures()
         self._show_all = False
         self._set_status(HINT)
         self._redraw()
+
+    # --- pictures -----------------------------------------------------------
+
+    def _choose_picture(self):
+        """Let the person pick a picture file for Claude to place."""
+        planned = os.environ.get("CLAUDE_LO_PICTURE")  # the integration test's stand-in for the dialog
+        if planned:
+            paths = planned.split(os.pathsep)
+            self._picks += 1
+            self._attach_picture(paths[min(self._picks, len(paths)) - 1])
+            return
+        picker = self.smgr.createInstanceWithContext("com.sun.star.ui.dialogs.FilePicker", self.ctx)
+        picker.setTitle("Add a picture for Claude to place")
+        picker.appendFilter("Pictures", ";".join("*." + extension for extension in pictures.EXTENSIONS))
+        picker.setCurrentFilter("Pictures")
+        if picker.execute() != 1:
+            return
+        chosen = picker.getSelectedFiles() if hasattr(picker, "getSelectedFiles") else picker.getFiles()
+        if chosen:
+            self._attach_picture(uno.fileUrlToSystemPath(chosen[0]))
+
+    def _attach_picture(self, path):
+        entry = pictures.attach(path, len(self._pictures) + 1)
+        self._pictures.append(entry)
+        self._show_pictures()
+        self._set_status("Added picture %d (%s). Ask Claude where to put it. Only its name and size are sent; "
+                         "the picture stays on your computer." % (entry["number"], entry["name"]))
+
+    def _show_pictures(self):
+        if not self._pictures:
+            text = ""
+        elif len(self._pictures) == 1:
+            text = "Picture 1: " + self._pictures[0]["name"]
+        else:
+            text = "%d pictures: %s" % (len(self._pictures), ", ".join(p["name"] for p in self._pictures))
+        self.picture_note.getModel().Label = text
 
     # --- settings dialog --------------------------------------------------
 
@@ -866,7 +933,7 @@ class ClaudePanel(unohelper.Base, XUIElement, XToolPanel, XSidebarPanel, XCompon
         add("clear", "CheckBox", 8, 56, 214, 10, Label="Remove the saved key", Enabled=saved)
         add("model_label", "FixedText", 8, 72, 214, 10, Label="Model")
         add("model", "ListBox", 8, 84, 214, 14, Dropdown=True)
-        add("track", "CheckBox", 8, 104, 214, 10, Label="Record Claude's edits as tracked changes (Writer)",
+        add("track", "CheckBox", 8, 104, 214, 10, Label="Record Claude's edits as tracked changes (Writer, Calc)",
             State=1 if self.settings.track_changes() else 0)
         add("privacy", "FixedText", 8, 120, 214, 28, MultiLine=True, Label=PRIVACY_NOTE)
         add("ok", "Button", 118, 154, 50, 14, Label="OK", PushButtonType=1, DefaultButton=True)

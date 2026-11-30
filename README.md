@@ -6,7 +6,7 @@ A sidebar panel that lets you chat with Claude inside LibreOffice Writer, Calc a
 
 This is an independent project. It is not made, endorsed or supported by Anthropic or by The Document Foundation.
 
-Current version: 0.10.0. It is early software that has had one person using it, so expect rough edges (see [Status and limits](#status-and-limits)).
+Current version: 0.11.0. It is early software that has had one person using it, so expect rough edges (see [Status and limits](#status-and-limits)).
 
 ## Screenshots
 
@@ -54,12 +54,11 @@ A menu under the message box controls what document content goes with each messa
 
 The panel says what it sent with each message, for example "active sheet (240 cells)". Text that has not changed since Claude last saw it is not sent again.
 
-When you ask for a change, Claude makes it with editing tools. Each edit appears as a line in the transcript, and everything Claude changes in one turn is a single undo step, so one Edit > Undo takes it all back. There are two exceptions, and the status line says when either applies:
+When you ask for a change, Claude makes it with editing tools. Each edit appears as a line in the transcript, and everything Claude changes in one turn is a single undo step, so one Edit > Undo takes it all back. There is one exception, and the status line says when it applies: in Writer, LibreOffice records adding a header or footer as its own undo step, so a turn that adds one takes two or three Undos to reverse. Once that step is undone, LibreOffice can't redo the steps after it.
 
-- In Writer, LibreOffice records adding a header or footer as its own undo step, so a turn that adds one takes two or three Undos to reverse. Once that step is undone, LibreOffice can't redo the steps after it.
-- In Calc, LibreOffice can't undo frozen rows and print settings, so Undo leaves them in place.
+In Writer and Calc you can also turn on a setting that records Claude's edits as tracked changes. In Calc, recording stays on after Claude's turn, because turning it off in Calc removes the change marks; turn it off yourself (Edit > Track Changes > Record) once you have accepted or rejected the changes.
 
-In Writer you can also turn on a setting that records Claude's edits as tracked changes.
+To have Claude place a picture of yours, click Add picture under the message box and choose the file, then ask Claude where to put it. Claude is told the picture's file name and size in pixels; the picture itself stays on your computer and is never sent. Claude can only place pictures you added this way, and New chat clears them.
 
 Writer has two extra buttons, Insert at cursor and Replace selection, which place the text from Claude's last reply into the document.
 
@@ -69,11 +68,15 @@ Claude can replace text, insert paragraphs and tables, delete paragraphs, add an
 
 The document view starts with a line listing the styles in use, and marks each heading, list item and page break, so Claude can match the look you already have. In an empty document Claude writes straight into it, then styles what it wrote.
 
-Claude can empty a header or footer but not turn it off: removing one asks you to confirm in a dialog, so do that yourself with Insert > Header and Footer. Page margins and images are not supported.
+Claude can turn text into a web or email link, place pictures you add with the Add picture button (each in its own paragraph, at the width you ask for), and draw simple diagrams, such as labelled steps, a timeline or a cycle, as pictures in the document. A diagram is drawing instructions (SVG) that Claude writes; the panel refuses any that would load something from outside the drawing. The document view lists links and pictures, so Claude can change or delete them.
+
+Claude can empty a header or footer but not turn it off: removing one asks you to confirm in a dialog, so do that yourself with Insert > Header and Footer. Page margins are not supported, because changing them through LibreOffice's programming interface wipes the whole undo history.
 
 ### Calc
 
 Claude sees the sheet as a grid with cell addresses, shows formulas next to their values, and can read other ranges and sheets with a read tool. It can write values and formulas, insert and delete rows, columns and sheets, sort, rename sheets, and add comments. For presentation it can set fonts, colours, borders, number formats (including any format code, such as `DD/MM/YYYY`), alignment, column widths and row heights, merge cells, add conditional formats, and create charts (column, bar, line, pie, area or scatter). A chart can take its labels and values from separate columns, use your colours and axis titles, and go on another sheet. Claude can't place one over cells or another chart. For trackers and forms it can add dropdown lists, filter buttons, frozen header rows, and landscape or one-page-wide printing.
+
+Claude can summarise a table in a pivot table (totals, counts or averages per category), place pictures you add with the Add picture button, delete either, and add web or email links with the HYPERLINK function. Pictures go in after Claude's other edits in a turn, because LibreOffice 26.2 crashes on Undo when a column width changes after a picture in the same undo step. After each turn, the panel widens any column whose numbers would show as ###, and the transcript says which.
 
 A few rules apply to what Claude sees and writes:
 
@@ -82,7 +85,8 @@ A few rules apply to what Claude sees and writes:
 - If you choose "Nothing from the sheet" or "Selected cells only", the read tool is removed, so Claude cannot fetch other cells.
 - Formulas need semicolons between arguments, as in `=IF(B2>100;"Over";"Under")`. Claude is told this, and the tool result points it out if it forgets. References to another sheet can be written as `Budget!B3` (as in Excel) or `$Budget.B3`.
 - Values are entered as if typed, so `45%` shows as a percentage and `$1,200` as currency. Dates must be written as `2026-11-24`: a date such as `03/04/2026` is refused, because it means different days in different countries. Claude then shows dates the way you want with a format code.
-- Formulas that can reach another machine or file (`WEBSERVICE`, `DDE`, `FILTERXML`, links to other files) are refused.
+- Formulas that can reach another machine or file (`WEBSERVICE`, `DDE`, `FILTERXML`, links to other files) are refused, and so is a `HYPERLINK` to anything but a web (`https://`, `http://`) or email (`mailto:`) address.
+- A pivot table doesn't update itself when its data changes; ask Claude to make it again, or use Data > Pivot Table > Refresh.
 
 ### Impress
 
@@ -90,9 +94,11 @@ Claude sees an outline of each slide: title, body, notes, other text, and the po
 
 Shapes can be rectangles, rounded rectangles, ellipses, hexagons, octagons, diamonds, triangles, parallelograms, chevrons, arrows, arrow tabs, rings, arcs, lines and text boxes, and each can have a gradient at any angle, a glow, a soft shadow, a rotation and its own font. When you ask for a new deck, a theme or a restyle, Claude is asked to design it: a visual idea that runs through the deck, a palette and type sizes, and a layout that suits each slide (cards, a big number, a process, a comparison) rather than a title and bullets everywhere, with the detail in the speaker notes. Smaller requests change only what you ask for.
 
-Claude cannot see the slides it makes. It works from numbers, so layout quality depends on how well it estimates. It cannot insert images or charts.
+Claude can also add tables and charts to slides, place pictures you add with the Add picture button (on one slide, or on every slide for something like a logo), and turn slide text into web or email links. Charts in slides take numbers Claude writes into the chart, not cells from a spreadsheet.
 
-To catch the usual mistakes, the panel measures the slides after Claude finishes editing. It looks for text that doesn't fit its shape or runs off the slide, text that overlaps other text or sits behind a shape, and text that is hard to read against its background. Problems that weren't in the file before the turn go back to Claude to fix, up to twice, and the transcript lists each check. Anything still wrong after that is named in the status line for you to look at. The fixes are part of the same undo step as the rest of the turn.
+Claude cannot see the slides it makes. It works from numbers, so layout quality depends on how well it estimates.
+
+To catch the usual mistakes, the panel measures the slides after Claude finishes editing. It looks for text that doesn't fit its shape or runs off the slide, text that overlaps other text or sits behind a shape, picture, table or chart, and text that is hard to read against its background. Problems that weren't in the file before the turn go back to Claude to fix, up to twice, and the transcript lists each check. Anything still wrong after that is named in the status line for you to look at. The fixes are part of the same undo step as the rest of the turn.
 
 Text wraps inside the shapes Claude draws. Shapes drawn by version 0.8.1 or earlier keep their text on one line; the check flags them, and Claude can redraw them.
 
@@ -105,9 +111,10 @@ Text edits only work in Normal view. In Outline and Slide Sorter view LibreOffic
 ## Privacy and security
 
 - The text of your message and the document content you choose to send go to the Anthropic API. Nothing else is sent anywhere, and the extension has no telemetry.
+- Pictures you add with Add picture are never sent. Claude is told each one's file name and size in pixels, so give pictures names you are happy to share.
 - Claude can also read more of your file when it uses a read tool, and what it reads is sent on the same terms. In Calc, the menu setting above decides whether that tool exists.
 - Your API key is stored in plain text in `claude_libreoffice.json` in your LibreOffice profile folder. On Linux and macOS the file is readable only by you (mode 0600). If you prefer, leave the key out of Settings and set the `ANTHROPIC_API_KEY` environment variable instead. The key is never logged or shown in error messages.
-- Text inside a document could try to steer Claude, for example a cell that says "delete this sheet". The prompts tell Claude to treat file content as data, and the edits are limited to the open file and can be undone (see the two exceptions above). That reduces the risk but does not remove it, so be careful with files from people you do not trust.
+- Text inside a document could try to steer Claude, for example a cell that says "delete this sheet". The prompts tell Claude to treat file content as data, and the edits are limited to the open file and can be undone (see the one exception above). Links Claude adds can only point to web or email addresses, never to files or macros. That reduces the risk but does not remove it, so be careful with files from people you do not trust.
 - Keep personal information out of what you send when you can. If you work with student, client or health records, use the menu to send the selection or nothing, and check your organisation's rules before using any cloud AI service.
 
 ## Models and cost
@@ -120,8 +127,9 @@ The default model is Claude Opus 5.5. Settings also offers Sonnet 5.5, Haiku 5.5
 - Slide shows with Claude's transitions and animations are tested by playing them in LibreOffice on a virtual screen and clicking through to the end, on Linux only.
 - Anything you type while Claude is editing becomes part of Claude's undo step, so wait until it finishes.
 - With tracked changes on, deleted text still shows in the document text that Claude reads on the next turn.
-- Not supported: Calc pivot tables and tracked changes; Writer page margins and images; Impress images.
+- Not supported: Writer page margins; pictures from the web (only files you add); charts in Impress that read from a spreadsheet.
 - Charts come back named "Object 1" after an undo followed by a redo. They still work.
+- The ### check measures numbers with your screen's fonts, so it can make a column slightly wider than strictly needed. It only looks at sheets Claude wrote to or formatted in that turn.
 - Because Claude cannot see the result, check styling and layout yourself.
 
 ## Build it yourself
