@@ -6,7 +6,7 @@ A sidebar panel that lets you chat with Claude inside LibreOffice Writer, Calc a
 
 This is an independent project. It is not made, endorsed or supported by Anthropic or by The Document Foundation.
 
-Current version: 0.11.1. It is early software that has had one person using it, so expect rough edges (see [Status and limits](#status-and-limits)).
+Current version: 0.11.2. It is early software that has had one person using it, so expect rough edges (see [Status and limits](#status-and-limits)).
 
 ## Screenshots
 
@@ -111,7 +111,7 @@ Text edits only work in Normal view. In Outline and Slide Sorter view LibreOffic
 
 ## Privacy and security
 
-- The text of your message and the document content you choose to send go to the Anthropic API. Nothing else is sent anywhere, and the extension has no telemetry.
+- The text of your message and the document content you choose to send go to the Anthropic API. The extension has no telemetry and makes no other requests. The one other thing that can contact the internet is LibreOffice's own Extension Manager: this package names a small file on GitHub (`claude-libreoffice.update.xml`) so that Tools > Extensions > Check for Updates can tell you about a newer version, and LibreOffice's automatic update check may do the same if you have it on. Nothing from your documents is sent to GitHub.
 - Pictures you add with Add picture are never sent. Claude is told each one's file name and size in pixels, so give pictures names you are happy to share.
 - Claude can also read more of your file when it uses a read tool, and what it reads is sent on the same terms. In Calc, the menu setting above decides whether that tool exists.
 - Your API key is stored in plain text in `claude_libreoffice.json` in your LibreOffice profile folder. On Linux and macOS the file is readable only by you (mode 0600). If you prefer, leave the key out of Settings and set the `ANTHROPIC_API_KEY` environment variable instead. The key is never logged or shown in error messages; a key with a line break or a hidden character is refused with a message that doesn't repeat it. Uninstalling the extension leaves that file in the profile folder, so tick "Remove the saved key" in Settings before you uninstall, or delete the file.
