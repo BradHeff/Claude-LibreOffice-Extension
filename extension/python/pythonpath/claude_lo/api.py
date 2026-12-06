@@ -7,12 +7,16 @@ compiled modules that can't be bundled in one cross-platform .oxt.
 Nothing in this module logs, prints or puts the API key in an error message.
 """
 
+import http.client
 import json
 import os
+import socket
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+from claude_lo import common
 
 API_URL = "https://api.anthropic.com/v1/messages"
 API_VERSION = "2026-10-21"
@@ -24,6 +28,14 @@ MODELS = (
     ("claude-haiku-5-5", "Claude Haiku 5.5"),
     ("claude-fable-5-2", "Claude Fable 5.2"),
 )
+
+
+def usable_model(model):
+    """The model to send to: the saved one while it is still offered, or else the default. Settings shows
+    the default when the saved model is gone, so this is what the person sees there."""
+    return model if model in [model_id for model_id, _ in MODELS] else DEFAULT_MODEL
+
+
 # Claude Haiku 5.5 has no server-side refusal fallback.
 NO_FALLBACK_MODELS = frozenset(["claude-haiku-5-5"])
 MAX_TOKENS = 64000
@@ -48,9 +60,10 @@ class Cancelled(Exception):
 
 
 def api_url():
-    """The endpoint. CLAUDE_LO_API_URL lets the tests point at a local mock, and is used only
-    for an address on this machine, so an environment variable can't redirect the API key."""
-    override = os.environ.get("CLAUDE_LO_API_URL")
+    """The endpoint. CLAUDE_LO_API_URL lets the tests point at a local mock; it works only with
+    CLAUDE_LO_TEST=1, and then only for an address on this machine, so an environment variable can't
+    redirect the API key."""
+    override = common.test_hook("CLAUDE_LO_API_URL")
     if override:
         try:
             host = urllib.parse.urlsplit(override).hostname
@@ -258,17 +271,42 @@ def _wait(delay, sleep, cancelled):
         raise Cancelled()
 
 
+def interrupt(response):
+    """End a request from another thread, even while a read on it is blocked: the socket is shut down,
+    which wakes the read, and the thread that is reading closes the response itself. A response with no
+    socket to shut down is closed here. (Closing a live response from another thread makes the reading
+    thread fail inside the HTTP library.)"""
+    if response is None:
+        return
+    sock = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
+    try:
+        if sock is not None:
+            sock.shutdown(socket.SHUT_RDWR)
+            return
+    except Exception:  # noqa: BLE001 (already closed)
+        return
+    try:
+        response.close()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def stream_message(api_key, model, system, messages, on_text=None, cancelled=None,
-                   opener=None, sleep=time.sleep, tools=None, on_block=None):
+                   opener=None, sleep=time.sleep, tools=None, on_block=None, on_response=None):
     """Send one streaming request and return the finished MessageAccumulator.
 
     `on_text(delta)` is called as text arrives. `cancelled()` returning True
     stops the request with Cancelled. `on_block(type)` is called when Claude
     starts a new part of its reply ("thinking", "text", "tool_use"). A request
-    is retried only before any of the reply has arrived.
+    is retried only before any of the reply has arrived. `on_response(response)` is called with the open
+    response, so another thread can end it with `interrupt`.
     """
     if not api_key:
         raise ApiError("No API key is set. Add one in Settings.")
+    if not (api_key.isascii() and api_key.isprintable()):
+        # Say nothing about the key itself: the HTTP library would put all of it in its error.
+        raise ApiError("The API key has characters that can't be sent (a line break or a hidden character). "
+                       "Enter it again in Settings.")
     opener = opener or urllib.request.urlopen
     body, headers = build_request(api_key, model, system, messages, tools)
     data = json.dumps(body).encode("utf-8")
@@ -282,7 +320,7 @@ def stream_message(api_key, model, system, messages, on_text=None, cancelled=Non
             break
         except urllib.error.HTTPError as error:
             failure = _error_from_http(error)
-        except (urllib.error.URLError, OSError) as error:
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as error:
             reason = getattr(error, "reason", error)
             failure = ApiError("Could not reach the Claude API: %s" % reason, retryable=True)
         if not failure.retryable or attempt >= MAX_RETRIES:
@@ -293,6 +331,8 @@ def stream_message(api_key, model, system, messages, on_text=None, cancelled=Non
         _wait(delay, sleep, cancelled)
         attempt += 1
 
+    if on_response:
+        on_response(response)
     message = MessageAccumulator()
     try:
         for event in iter_sse(response):
@@ -303,10 +343,14 @@ def stream_message(api_key, model, system, messages, on_text=None, cancelled=Non
                 on_block(event["content_block"].get("type"))
             if delta and on_text:
                 on_text(delta)
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, LookupError, AttributeError, http.client.HTTPException) as error:
+        if cancelled and cancelled():
+            raise Cancelled()  # Stop ended the connection
         raise ApiError("The connection to the Claude API was lost: %s" % error)
     finally:
         response.close()
     if message.stop_reason is None:
+        if cancelled and cancelled():
+            raise Cancelled()
         raise ApiError("The reply ended early. Try again.")
     return message

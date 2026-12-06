@@ -139,7 +139,8 @@ def tools_for(choice, tools, read_only):
 
 
 def run_turn(api_key, model, conversation, execute_tool, system, tools, on_text=None,
-             cancelled=None, stream=api.stream_message, on_activity=None, usage=None, review=None):
+             cancelled=None, stream=api.stream_message, on_activity=None, usage=None, review=None,
+             on_response=None):
     """Run the turn whose user message is already in `conversation`.
 
     Calls the API, runs any tools Claude asks for through
@@ -165,9 +166,10 @@ def run_turn(api_key, model, conversation, execute_tool, system, tools, on_text=
         if texts and on_text:
             on_text("\n\n")
         report("waiting" if round_number == 0 else "thinking")
+        extra = {"on_response": on_response} if on_response else {}
         message = stream(api_key, model, system, conversation.messages,
                          on_text=on_text, cancelled=cancelled, tools=tools,
-                         on_block=lambda kind: report(phases.get(kind, "thinking")))
+                         on_block=lambda kind: report(phases.get(kind, "thinking")), **extra)
         if usage is not None:
             # Input counts what was sent fresh, written to the cache and read from it.
             usage["input_tokens"] = usage.get("input_tokens", 0) + sum(

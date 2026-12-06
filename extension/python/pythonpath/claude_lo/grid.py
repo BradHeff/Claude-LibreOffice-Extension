@@ -110,8 +110,43 @@ def number_text(value):
 
 
 _RISKY_FUNCTIONS = re.compile(r"\b(WEBSERVICE|DDE|FILTERXML)\s*\(", re.I)
-_EXTERNAL_REFERENCE = re.compile(r"'(?:file|https?|ftp):[^']*'\s*#", re.I)
+_EXTERNAL_REFERENCE = re.compile(r"'(?:[^']|'')*'\s*#")  # 'any name'#$Sheet.A1 reads another file
+_INDIRECT = re.compile(r"\bINDIRECT\s*\(", re.I)
+# What INDIRECT may take: one cell or range (with a sheet in front, perhaps), or one quoted text without #.
+_PLAIN_REFERENCE = re.compile(r"^(?:(?:'[^']+'|\$?[A-Za-z_][\w ]*)[.!])?\$?[A-Za-z]{1,3}\$?\d+"
+                              r"(?::\$?[A-Za-z]{1,3}\$?\d+)?$")
+_QUOTED_TEXT = re.compile(r'^"(?:[^"]|"")*"$')
 _HYPERLINK = re.compile(r'\bHYPERLINK\s*\(\s*("(?:[^"]|"")*")?', re.I)
+
+
+def _indirect_arguments(text):
+    """The first argument of each INDIRECT( outside double-quoted text, as written."""
+    outside, in_text = [], False
+    for char in text:  # a doubled quote inside text toggles twice, which leaves the state right
+        if char == '"':
+            in_text = not in_text
+        outside.append(not in_text and char != '"')
+    found = []
+    for match in _INDIRECT.finditer(text):
+        if not outside[match.start()]:
+            continue
+        depth, k, in_text = 0, match.end(), False
+        while k < len(text):
+            char = text[k]
+            if char == '"':
+                in_text = not in_text
+            elif not in_text:
+                if char == "(":
+                    depth += 1
+                elif char == ")":
+                    if depth == 0:
+                        break
+                    depth -= 1
+                elif char in ";," and depth == 0:
+                    break
+            k += 1
+        found.append(text[match.end():k].strip())
+    return found
 
 
 def risky_formula(text):
@@ -124,9 +159,19 @@ def risky_formula(text):
         return "%s can contact another machine, so it isn't allowed in formulas Claude writes." % found.group(1).upper()
     if _EXTERNAL_REFERENCE.search(text):
         return "A reference to another file isn't allowed in formulas Claude writes."
+    for argument in _indirect_arguments(text):
+        if _PLAIN_REFERENCE.match(argument):
+            continue
+        if _QUOTED_TEXT.match(argument) and "#" not in argument:
+            continue
+        return ("INDIRECT may take only a cell reference (such as A1 or $Budget.B3) or one quoted text without "
+                "#, because an address built with & could point at another file.")
     for found in _HYPERLINK.finditer(text):
         address = found.group(1)
-        if address is None or common.link_problem(address[1:-1].replace('""', '"')):
+        after = text[found.end():].lstrip()[:1]
+        # The address is the whole first argument: joined to a cell, it could carry the cell's contents.
+        if address is None or after not in (";", ",", ")") \
+                or common.link_problem(address[1:-1].replace('""', '"')):
             return ('HYPERLINK needs a web or email address in double quotes as its first argument, such as '
                     '=HYPERLINK("https://example.com";"Our website"). Only https://, http:// and mailto: '
                     'addresses are allowed.')
@@ -176,7 +221,22 @@ def typed_format(text):
     if match:
         seconds = ":SS" if match.group(1) else ""
         return "H:MM%s AM/PM" % seconds if match.group(2) else "HH:MM%s" % seconds
+    if text.upper() in ("TRUE", "FALSE"):
+        return "BOOLEAN"
     return None
+
+
+def reads_as_text(text):
+    """True for words that LibreOffice would turn into a date or another bare number when written, such as
+    "Jan 2026" (46023). A plain number, a time, a percentage, TRUE and FALSE are not words."""
+    text = text.strip()
+    if not any(char.isalpha() for char in text) or typed_format(text):
+        return False
+    try:
+        float(text.replace(",", ""))
+        return False  # 1e5
+    except ValueError:
+        return True
 
 
 def slash_date(text):

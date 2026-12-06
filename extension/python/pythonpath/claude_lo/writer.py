@@ -578,10 +578,15 @@ def replace_text(doc, find, replace, replace_all=False):
     search.SearchString = find
     search.ReplaceString = replace
     search.SearchCaseSensitive = True
-    doc.replaceAll(search)
+    done = doc.replaceAll(search)  # protected text is skipped, so this can be fewer than the matches
+    if not done:
+        raise DocumentError('"%s" is in a protected part of the document, so it wasn\'t changed.' % _short(find))
+    extra = ""
+    if count > 1:
+        extra = " (%d places)" % done if done == count else \
+            " (%d of %d places; the others are protected)" % (done, count)
     if not replace:
-        return 'Deleted "%s"' % _short(find)
-    extra = " (%d places)" % count if count > 1 else ""
+        return 'Deleted "%s"%s' % (_short(find), extra)
     return 'Replaced "%s" with "%s"%s' % (_short(find), _short(replace), extra)
 
 
@@ -598,7 +603,8 @@ def _document_end(doc):
     cursor.gotoEnd(False)
     last = doc.getText().createTextCursorByRange(cursor)
     last.gotoStartOfParagraph(True)
-    if not last.getString():
+    # A paragraph holding only a picture has no text, but it isn't empty.
+    if not last.getString() and not _anchored(last.createEnumeration().nextElement()):
         return cursor, False
     cursor.getText().insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
     return cursor, True
@@ -1177,6 +1183,9 @@ def _place_graphic(doc, graphic, prefix, anchor, position, width_cm, alignment):
         raise DocumentError("The anchor is in a text box. Choose a paragraph in the body or a table.")
     probe = cursor if cursor is not None else doc.getText().getEnd()
     room = 0 if probe.TextTable is not None else _text_width(doc, probe)
+    if probe.TextTable is not None and not width_cm:
+        raise DocumentError("A picture in a table cell needs a width_cm: the cell is narrower than the text, "
+                            "so there is no usual width to give it.")
     width = int(width_cm * 1000) if width_cm else 0
     if width and room and width > room:
         raise DocumentError("That is wider than the text (%s cm). Give a width of at most that."
@@ -1208,8 +1217,19 @@ def _place_graphic(doc, graphic, prefix, anchor, position, width_cm, alignment):
     return cursor, item, "%s %d" % (prefix, number), width, room
 
 
-def _finish_graphic(cursor, item, name, width, ratio, description):
-    item.Size = pictures.awt_size(width, max(int(round(width * ratio)), 1))
+def _text_height(doc, cursor):
+    """The height between the margins of the page the cursor is on, in 1/100 mm."""
+    style = doc.getStyleFamilies().getByName("PageStyles").getByName(cursor.PageStyleName or "Standard")
+    return style.Height - style.TopMargin - style.BottomMargin
+
+
+def _finish_graphic(doc, cursor, item, name, width, ratio, description):
+    height = max(int(round(width * ratio)), 1)
+    room = _text_height(doc, cursor)
+    if height > room:  # a tall drawing is made smaller, keeping its shape, so it fits on a page
+        height = max(room, 1)
+        width = max(int(round(height / ratio)), 1)
+    item.Size = pictures.awt_size(width, height)
     cursor.getText().insertTextContent(cursor, item, False)
     item.setName(name)
     if description:
@@ -1232,9 +1252,9 @@ def insert_picture(doc, attached, number, anchor, position="after", width_cm=0, 
                                                      alignment)
     if not width:
         width = pictures.size(entry, graphic, 0, room or 16000)[0]
-    _finish_graphic(cursor, item, name, width, ratio, description)
+    item = _finish_graphic(doc, cursor, item, name, width, ratio, description)
     return 'Inserted picture %d (%s) as "%s" %s, %s cm wide' % (
-        number, entry["name"], name, _where(anchor, position), design.number(round(width / 1000.0, 1)))
+        number, entry["name"], name, _where(anchor, position), design.number(round(item.Size.Width / 1000.0, 1)))
 
 
 def insert_diagram(doc, svg, anchor, position="after", width_cm=0, alignment="center", description=""):
@@ -1250,9 +1270,10 @@ def insert_diagram(doc, svg, anchor, position="after", width_cm=0, alignment="ce
                                                      alignment)
     if not width:
         width = room or 16000
-    _finish_graphic(cursor, item, name, width, ratio, description)
-    return 'Drew "%s" %s, %s x %s cm' % (name, _where(anchor, position), design.number(round(width / 1000.0, 1)),
-                                        design.number(round(width * ratio / 1000.0, 1)))
+    item = _finish_graphic(doc, cursor, item, name, width, ratio, description)
+    return 'Drew "%s" %s, %s x %s cm' % (name, _where(anchor, position),
+                                        design.number(round(item.Size.Width / 1000.0, 1)),
+                                        design.number(round(item.Size.Height / 1000.0, 1)))
 
 
 def delete_picture(doc, name):
@@ -1263,6 +1284,8 @@ def delete_picture(doc, name):
             name, ", ".join(graphics.getElementNames()) or "none"))
     item = graphics.getByName(match)
     anchor = item.getAnchor()
+    if anchor is None:
+        raise DocumentError('"%s" is anchored to the page. Delete it by hand: click it and press Delete.' % match)
     text = anchor.getText()
     cursor = text.createTextCursorByRange(anchor)
     cursor.gotoStartOfParagraph(False)
@@ -1273,7 +1296,9 @@ def delete_picture(doc, name):
         others = [c for c in _anchored(paragraph) if c != item]
         if not others:
             text.removeTextContent(paragraph)  # its own paragraph goes with it, so no empty line is left
-            return 'Deleted "%s" and its paragraph' % match
+            if not graphics.hasByName(match):
+                return 'Deleted "%s" and its paragraph' % match
+            # The only paragraph of a document can't be removed, so remove the picture alone.
     text.removeTextContent(item)
     return 'Deleted "%s"' % match
 
@@ -1289,9 +1314,9 @@ def _anchored(paragraph):
     return items
 
 
-def run_tool(doc, name, arguments, attached=()):
+def run_tool(doc, name, arguments, attached=(), private=False):
     """Run one of Claude's editing tools. Returns a description of the edit. `attached` lists the pictures
-    the person added with the panel's Add picture button."""
+    the person added with the panel's Add picture button. (`private` matters to Calc and Impress only.)"""
     if name == "replace_text":
         return replace_text(doc, arguments["find"], arguments["replace"],
                             bool(arguments.get("replace_all")))

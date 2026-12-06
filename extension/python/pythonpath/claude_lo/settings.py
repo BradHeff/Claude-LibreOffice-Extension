@@ -34,7 +34,8 @@ class Settings(object):
 
     def api_key(self):
         self._load()
-        return self._data.get("api_key") or os.environ.get("ANTHROPIC_API_KEY") or ""
+        # A line ending copied with the key would make the request fail inside the HTTP library.
+        return (self._data.get("api_key") or os.environ.get("ANTHROPIC_API_KEY") or "").strip()
 
     def model(self, default):
         self._load()

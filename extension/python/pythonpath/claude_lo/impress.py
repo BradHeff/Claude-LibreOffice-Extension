@@ -1,5 +1,7 @@
 """The Impress adapter: reading slides, editing them, and the prompt and tools Claude gets."""
 
+import math
+import re
 import traceback
 
 import uno
@@ -702,24 +704,38 @@ def _snapshot(text):
                     props[name] = portion.getPropertyValue(name)
                 except Exception:
                     pass
-            portions.append((portion.getString(), props))
+            url = ""
+            if portion.TextPortionType == "TextField":
+                try:
+                    if _is_link(portion.TextField):
+                        url = portion.TextField.URL
+                except Exception:
+                    pass
+            portions.append((portion.getString(), props, url))
         paragraphs.append((level, portions))
     return paragraphs
 
 
-def _restore(text, paragraphs):
+def _restore(text, paragraphs, doc=None):
+    """Put saved paragraphs back. A link comes back as a link when the document is given."""
     text.setString("")
     cursor = text.createTextCursor()
     for index, (_, portions) in enumerate(paragraphs):
         if index:
             text.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
-        for string, props in portions:
+        for string, props, url in portions:
             for name, value in props.items():
                 try:
                     cursor.setPropertyValue(name, value)
                 except Exception:
                     pass
             text.insertString(cursor, string, False)
+            if url and doc is not None:
+                cursor.goLeft(outline.utf16_len(string), True)
+                made = doc.createInstance("com.sun.star.text.TextField.URL")
+                made.URL, made.Representation = url, string
+                text.insertTextContent(cursor, made, True)
+                cursor.collapseToEnd()
     enum, index = text.createEnumeration(), 0
     while enum.hasMoreElements() and index < len(paragraphs):
         paragraph = enum.nextElement()
@@ -735,8 +751,8 @@ class _TextUndo(unohelper.Base, XUndoAction):
     read when the edit is first undone, because LibreOffice can still report the old text
     for a moment after an edit made through the API."""
 
-    def __init__(self, text, before):
-        self.text, self.before, self.after = text, before, None
+    def __init__(self, text, before, doc=None):
+        self.text, self.before, self.after, self.doc = text, before, None, doc
 
     # LibreOffice reads the undo action's title as an attribute, not through getTitle().
     Title = "Claude"
@@ -748,19 +764,19 @@ class _TextUndo(unohelper.Base, XUndoAction):
         try:
             if self.after is None:
                 self.after = _snapshot(self.text)
-            _restore(self.text, self.before)
+            _restore(self.text, self.before, self.doc)
         except Exception:
             traceback.print_exc()  # the shape is gone, for example
 
     def redo(self):
         try:
             if self.after is not None:
-                _restore(self.text, self.after)
+                _restore(self.text, self.after, self.doc)
         except Exception:
             traceback.print_exc()
 
     def release(self):
-        self.text = self.before = self.after = None
+        self.text = self.before = self.after = self.doc = None
 
 
 def _tracked(doc, texts, change):
@@ -775,12 +791,12 @@ def _tracked(doc, texts, change):
         # Put every text back as it was, so a tool that fails part-way changes nothing.
         for key, text in unique.items():
             try:
-                _restore(text, before[key])
+                _restore(text, before[key], doc)
             except Exception:
                 traceback.print_exc()
         raise
     for key, text in unique.items():
-        _keep(doc, _TextUndo(text, before[key]))
+        _keep(doc, _TextUndo(text, before[key], doc))
     return result
 
 
@@ -1100,14 +1116,17 @@ def add_slide(doc, after_slide, layout, title, body):
                                           _count_note(doc))
 
 
-def delete_slide(doc, slide):
+def delete_slide(doc, slide, private=False):
     page = _page(doc, slide)
     if _pages(doc).getCount() <= 1:
         raise DocumentError("That is the only slide in the deck.")
     title = _slot(page, (_TITLE,))
     label = short(title.getString()) if title is not None and title.getString() else ""
     _pages(doc).remove(page)
-    return 'Deleted slide %d%s. %s' % (slide, ' ("%s")' % label if label else "", _count_note(doc))
+    note = 'Deleted slide %d%s. %s' % (slide, ' ("%s")' % label if label else "", _count_note(doc))
+    if private:  # the title is the deck's content: the transcript may show it, Claude isn't sent it
+        return 'Deleted slide %d. %s' % (slide, _count_note(doc)), note
+    return note
 
 
 def duplicate_slide(doc, slide):
@@ -1558,6 +1577,14 @@ def edit_shape(doc, slide, name, x, y, width, height, fill, fill2, line_color, l
                                                     (width, page.Width), (height, page.Height))):
                     if value is not None and value >= 0:
                         box[i] = design.to_units(value, total)
+                if _shape_type(shape).endswith("GraphicObjectShape") and size.Width > 0 and size.Height > 0:
+                    # Only one side given: the other follows, so a picture isn't stretched.
+                    given_width = width is not None and width >= 0
+                    given_height = height is not None and height >= 0
+                    if given_width and not given_height:
+                        box[3] = max(int(round(box[2] * size.Height / float(size.Width))), 1)
+                    elif given_height and not given_width:
+                        box[2] = max(int(round(box[3] * size.Width / float(size.Height))), 1)
                 _box(page, *[design.to_percent(v, t) for v, t in zip(box, (page.Width, page.Height) * 2)],
                      allow_zero=_shape_type(shape).endswith("LineShape"))  # refuses a box off the slide
                 if angle:
@@ -1745,6 +1772,9 @@ def add_table(doc, slide, name, rows, x, y, width, height, header_fill="", heade
         design.number(height))
 
 
+_THOUSANDS = re.compile(r"^[-+]?[$]?\d{1,3}(,\d{3})*(\.\d+)?\s*%?$")  # commas only as thousands separators
+
+
 def _chart_numbers(rows):
     """(series names, categories, values) from a table whose first row names the series."""
     _check_rows(rows)
@@ -1755,8 +1785,14 @@ def _chart_numbers(rows):
     for row in rows[1:]:
         numbers = []
         for value in row[1:]:
+            text = str(value).strip()
             try:
-                numbers.append(float(str(value).replace(",", "").replace("$", "").replace("%", "").strip()))
+                if "," in text and not _THOUSANDS.match(text):
+                    raise ValueError  # "1,5" is not 15
+                number = float(text.replace(",", "").replace("$", "").replace("%", "").strip())
+                if not math.isfinite(number):
+                    raise ValueError
+                numbers.append(number)
             except ValueError:
                 raise DocumentError('"%s" in the row for %s isn\'t a number.' % (value, row[0]))
         values.append(tuple(numbers))
@@ -1835,6 +1871,9 @@ def add_link(doc, slide, text, url):
     hits = _targets(doc, slide, text)
     _single(hits, text, False)
     number, frame, index, offset, length = hits[0]
+    if length != 1 and length != outline.utf16_len(text):  # a field in the match is one cursor step, not its text
+        raise DocumentError('"%s" includes a link or field. Link the plain text beside it, or make the link '
+                            'plain first.' % short(text))
     field = _field_at(frame, index, offset) if length == 1 else None  # a field is one step for a cursor
     old_url = field.URL if _is_link(field) else ""
     if field is not None and not old_url:
@@ -1852,7 +1891,9 @@ def add_link(doc, slide, text, url):
         frame.insertTextContent(cursor, made, True)
 
     def plain():
-        _cursor_for(frame, index, offset, 1).setString(text)
+        # Only a link is replaced: after other edits were undone, the text may be plain already.
+        if _is_link(_field_at(frame, index, offset)):
+            _cursor_for(frame, index, offset, 1).setString(text)
 
     if url:
         link(url)
@@ -2264,7 +2305,7 @@ def _paint(shape):
     return layers
 
 
-def _label(shape, text):
+def _label(shape, text, private=False):
     if shape.Name:
         return '"%s"' % short(shape.Name, 40)
     kind = _shape_type(shape)
@@ -2272,10 +2313,12 @@ def _label(shape, text):
         return "the title"
     if kind in _BODY_TYPES:
         return "the body"
+    if private:  # the person chose not to share the deck, so its text isn't quoted
+        return "a text box"
     return 'the text "%s"' % short(text.replace("\n", " "), 30)
 
 
-def _page_items(page, master):
+def _page_items(page, master, private=False):
     items = []
     for index in range(page.getCount()):
         shape = page.getByIndex(index)
@@ -2301,18 +2344,35 @@ def _page_items(page, master):
         paint = None if kind.endswith("LineShape") else _paint(shape)
         items.append({"shape": shape, "kind": kind, "text": text, "box": box, "bound": bound, "fill": fill,
                       "paint": paint,
-                      "label": _label(shape, text) if text else "",
+                      "label": _label(shape, text, private) if text else "",
                       "text_only": bool(text) and (_is_placeholder(shape) or kind.endswith("TextShape")
                                                    or fill is None)})
     return items
 
 
-def _page_problems(where, page, master, background):
-    """(key, description) pairs for one slide or master slide."""
+def _behind_text(background, below, centre, own_paint):
+    """The colours that can show behind text whose centre is `centre`: the slide, then each fill under the
+    centre from the back, then the text's own fill. An opaque fill covers what is under it; a translucent
+    one blends. None when a picture, table or chart is behind it, because its pixels aren't known."""
+    behind = background or [0xFFFFFF]
+    layers = []
+    for other in below:
+        if other["box"][0] <= centre[0] <= other["box"][2] and other["box"][1] <= centre[1] <= other["box"][3]:
+            if other.get("solid"):
+                return None
+            layers += other["paint"] or []
+    for colours, transparency in layers + (own_paint or []):
+        behind = sorted(set(design.blend(c, b, transparency) for c in colours for b in behind))
+    return behind
+
+
+def _page_problems(where, page, master, background, under=(), private=False):
+    """(key, description) pairs for one slide or master slide. `under` holds the items of the master slide
+    that sit behind everything on an ordinary slide."""
     found = []
     tolerance = (page.Width + page.Height) // 200  # about 1% of the slide
     slide = (0, 0, page.Width, page.Height)
-    items = _page_items(page, master)
+    items = _page_items(page, master, private)
     for index, item in enumerate(items):
         if not item["text"]:
             continue
@@ -2353,15 +2413,10 @@ def _page_problems(where, page, master, background):
             colour = None
         if colour is None or colour < 0:
             continue  # automatic colour adapts to the background by itself
-        # What shows behind the text: the slide, then each fill under the text's centre from the back,
-        # then the text's own fill. An opaque fill covers what is under it; a translucent one blends.
-        behind = background or [0xFFFFFF]
         centre = ((item["box"][0] + item["box"][2]) // 2, (item["box"][1] + item["box"][3]) // 2)
-        layers = [layer for other in items[:index] if other["paint"] is not None
-                  and other["box"][0] <= centre[0] <= other["box"][2]
-                  and other["box"][1] <= centre[1] <= other["box"][3] for layer in other["paint"]]
-        for colours, transparency in layers + (item["paint"] or []):
-            behind = sorted(set(design.blend(c, b, transparency) for c in colours for b in behind))
+        behind = _behind_text(background, list(under) + items[:index], centre, item["paint"])
+        if behind is None:
+            continue  # a picture, table or chart is behind it: nothing to compare with
         ratio = min(design.contrast(colour, c) for c in behind)
         if ratio < 3:
             found.append((("contrast",) + key, "%s: the text of %s (%s) is hard to read on %s (contrast "
@@ -2371,7 +2426,7 @@ def _page_problems(where, page, master, background):
     return found
 
 
-def layout_problems(doc):
+def layout_problems(doc, private=False):
     """Problems Claude can't see on the slides and master slides: (key, description) pairs. The key
     leaves out the slide number, so the panel can tell problems a turn made from ones already there
     even when slides were added or moved."""
@@ -2385,9 +2440,13 @@ def layout_problems(doc):
                 background = _fill_colours(page.MasterPage.Background)
             except Exception:
                 background = None
-        found += _page_problems("Slide %d" % (index + 1), page, False, background)
+        try:
+            under = _page_items(page.MasterPage, True)  # the master's shapes sit behind the slide's own
+        except Exception:
+            under = ()
+        found += _page_problems("Slide %d" % (index + 1), page, False, background, under, private)
     for master in _masters(doc):
-        found += _page_problems("The master slide", master, True, _fill_colours(master.Background))
+        found += _page_problems("The master slide", master, True, _fill_colours(master.Background), (), private)
     unique, seen = [], set()
     for key, text in found:
         if key not in seen:
@@ -2396,9 +2455,10 @@ def layout_problems(doc):
     return unique
 
 
-def run_tool(doc, name, arguments, attached=()):
+def run_tool(doc, name, arguments, attached=(), private=False):
     """Run one of Claude's editing tools. Returns a description of the edit. `attached` lists the pictures
-    the person added with the panel's Add picture button."""
+    the person added with the panel's Add picture button. `private` is true when the person chose to send
+    none of the deck, so a result then holds no slide text."""
     a = arguments
     if name == "replace_text":
         return replace_text(doc, a["slide"], a["find"], a["replace"], bool(a.get("replace_all")))
@@ -2409,7 +2469,7 @@ def run_tool(doc, name, arguments, attached=()):
     if name == "add_slide":
         return add_slide(doc, a["after_slide"], a["layout"], a["title"], list(a["body"]))
     if name == "delete_slide":
-        return delete_slide(doc, a["slide"])
+        return delete_slide(doc, a["slide"], private)
     if name == "duplicate_slide":
         return duplicate_slide(doc, a["slide"])
     if name == "move_slide":

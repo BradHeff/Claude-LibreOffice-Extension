@@ -1,6 +1,8 @@
 """Pieces shared by every app adapter (Writer, Calc, Impress). Runs inside LibreOffice."""
 
+import os
 import re
+import unicodedata
 
 UNDO_TITLE = "Claude"
 
@@ -20,6 +22,28 @@ def begin_undo(doc):
 
 def end_undo(doc):
     doc.getUndoManager().leaveUndoContext()
+
+
+def test_hook(name):
+    """The value of a test-only environment variable, or "" unless CLAUDE_LO_TEST is 1 as well. The
+    tests set both; a launcher that sets one of the hooks alone changes nothing."""
+    return os.environ.get(name, "") if os.environ.get("CLAUDE_LO_TEST") == "1" else ""
+
+
+def close_turn(doc, app, tracking_before, steps_before):
+    """Close the turn's undo step, after putting the tracked-changes setting back when the turn changed it.
+    The undo step is closed even if putting the setting back fails, which raises. Returns (whether the
+    edits were tracked, whether recording stays on, how many undo steps the turn made)."""
+    tracked = stays_on = False
+    try:
+        if tracking_before is not None:
+            app.set_tracking(doc, tracking_before)
+            stays_on = bool(getattr(app, "TRACKING_STAYS_ON", False)) and not tracking_before
+            tracked = True
+    finally:
+        end_undo(doc)
+    # A header or footer Claude adds is a separate undo step in LibreOffice.
+    return tracked, stays_on, len(doc.getUndoManager().getAllUndoActionTitles()) - steps_before
 
 
 def tool(name, description, properties, required=None):
@@ -74,13 +98,14 @@ def check_arguments(definition, arguments):
                 raise DocumentError('%s: every item of "%s" must be a %s.' % (name, key, wanted))
 
 
-_LINK = re.compile(r"^(https?://[^\s\"'<>]+|mailto:[^\s\"'<>@]+@[^\s\"'<>@]+)$", re.I)
+# A mail link takes no ?parameters: some mail programs would attach a file or add a hidden recipient.
+_LINK = re.compile(r"^(https?://[^\s\"'<>]+|mailto:[^\s\"'<>@?]+@[^\s\"'<>@?]+)$", re.I)
 
 
 def link_problem(url):
     """Why a link address is refused, or "" when it is fine. Only web and email addresses are allowed: a
     link to a file or a macro could do something unexpected when the person clicks it."""
-    if not _LINK.match(url.strip()):
+    if not _LINK.match(url.strip()) or any(unicodedata.category(char) in ("Cc", "Cf") for char in url.strip()):
         return ("A link must be a web address starting with https:// or http://, or an email address "
                 "starting with mailto:.")
     return ""

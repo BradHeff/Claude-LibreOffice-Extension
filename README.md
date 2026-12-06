@@ -6,7 +6,7 @@ A sidebar panel that lets you chat with Claude inside LibreOffice Writer, Calc a
 
 This is an independent project. It is not made, endorsed or supported by Anthropic or by The Document Foundation.
 
-Current version: 0.11.0. It is early software that has had one person using it, so expect rough edges (see [Status and limits](#status-and-limits)).
+Current version: 0.11.1. It is early software that has had one person using it, so expect rough edges (see [Status and limits](#status-and-limits)).
 
 ## Screenshots
 
@@ -26,7 +26,7 @@ The closing slide, with a "Get started today" button that fades in.
 
 ## What you need
 
-- LibreOffice 26.2 or newer. It has only been tested on 26.2.
+- LibreOffice 26.2 or newer. It has only been tested on 26.2, and the package refuses to install on an older version.
 - An Anthropic API key. Create one at console.anthropic.com. Usage is billed to you by Anthropic, per token. This project does not use a Claude.ai login.
 - An internet connection. Requests go straight from your computer to api.anthropic.com.
 
@@ -42,7 +42,7 @@ If you upgrade from a very early build and the Claude tab does not show up in Ca
 
 ## Using it
 
-Type a message and press Enter to send. Shift+Enter starts a new line. Esc or the Stop button cancels a running request.
+Type a message and press Enter to send. Shift+Enter starts a new line. Esc or the Stop button cancels a running request, and ends it at once even if the connection has stalled.
 
 A menu under the message box controls what document content goes with each message:
 
@@ -68,7 +68,7 @@ Claude can replace text, insert paragraphs and tables, delete paragraphs, add an
 
 The document view starts with a line listing the styles in use, and marks each heading, list item and page break, so Claude can match the look you already have. In an empty document Claude writes straight into it, then styles what it wrote.
 
-Claude can turn text into a web or email link, place pictures you add with the Add picture button (each in its own paragraph, at the width you ask for), and draw simple diagrams, such as labelled steps, a timeline or a cycle, as pictures in the document. A diagram is drawing instructions (SVG) that Claude writes; the panel refuses any that would load something from outside the drawing. The document view lists links and pictures, so Claude can change or delete them.
+Claude can turn text into a web or email link, place pictures you add with the Add picture button (each in its own paragraph, at the width you ask for), and draw simple diagrams, such as labelled steps, a timeline or a cycle, as pictures in the document. A diagram is drawing instructions (SVG) that Claude writes; the panel refuses any that would load something from outside the drawing, and any that is too large or too deeply nested (more than 50 levels or 5,000 elements). A tall drawing is scaled down to fit the page's text area. A picture or diagram in a table cell needs a width, because a cell is narrower than the text. The document view lists links and pictures, so Claude can change or delete them.
 
 Claude can empty a header or footer but not turn it off: removing one asks you to confirm in a dialog, so do that yourself with Insert > Header and Footer. Page margins are not supported, because changing them through LibreOffice's programming interface wipes the whole undo history.
 
@@ -76,16 +76,17 @@ Claude can empty a header or footer but not turn it off: removing one asks you t
 
 Claude sees the sheet as a grid with cell addresses, shows formulas next to their values, and can read other ranges and sheets with a read tool. It can write values and formulas, insert and delete rows, columns and sheets, sort, rename sheets, and add comments. For presentation it can set fonts, colours, borders, number formats (including any format code, such as `DD/MM/YYYY`), alignment, column widths and row heights, merge cells, add conditional formats, and create charts (column, bar, line, pie, area or scatter). A chart can take its labels and values from separate columns, use your colours and axis titles, and go on another sheet. Claude can't place one over cells or another chart. For trackers and forms it can add dropdown lists, filter buttons, frozen header rows, and landscape or one-page-wide printing.
 
-Claude can summarise a table in a pivot table (totals, counts or averages per category), place pictures you add with the Add picture button, delete either, and add web or email links with the HYPERLINK function. Pictures go in after Claude's other edits in a turn, because LibreOffice 26.2 crashes on Undo when a column width changes after a picture in the same undo step. After each turn, the panel widens any column whose numbers would show as ###, and the transcript says which.
+Claude can summarise a table in a pivot table (totals, counts or averages per category), place pictures you add with the Add picture button, delete either, and add web or email links with the HYPERLINK function. Claude doesn't edit a protected sheet, or add, rename or delete sheets in a workbook whose structure is protected: it asks you to unprotect it first. Pictures go in after Claude's other edits in a turn, because LibreOffice 26.2 crashes on Undo when a column width changes after a picture in the same undo step. After each turn, the panel widens any column whose numbers would show as ###, and the transcript says which.
 
 A few rules apply to what Claude sees and writes:
 
 - A sheet over 5,000 cells is cut to its top rows, and Claude is told so and uses the read tool for the rest.
 - Hidden rows, columns and sheets are not sent. The message says how many were left out.
-- If you choose "Nothing from the sheet" or "Selected cells only", the read tool is removed, so Claude cannot fetch other cells.
+- If you choose "Nothing from the sheet" or "Selected cells only", the read tool is removed, so Claude cannot fetch other cells, and the results of its other tools (a new pivot table's rows, a list of headers) leave out the sheet's content. The same goes for "Nothing from the deck" in Impress: a deleted slide's title and the text in a layout warning aren't sent.
 - Formulas need semicolons between arguments, as in `=IF(B2>100;"Over";"Under")`. Claude is told this, and the tool result points it out if it forgets. References to another sheet can be written as `Budget!B3` (as in Excel) or `$Budget.B3`.
 - Values are entered as if typed, so `45%` shows as a percentage and `$1,200` as currency. Dates must be written as `2026-11-24`: a date such as `03/04/2026` is refused, because it means different days in different countries. Claude then shows dates the way you want with a format code.
-- Formulas that can reach another machine or file (`WEBSERVICE`, `DDE`, `FILTERXML`, links to other files) are refused, and so is a `HYPERLINK` to anything but a web (`https://`, `http://`) or email (`mailto:`) address.
+- Formulas that can reach another machine or file (`WEBSERVICE`, `DDE`, `FILTERXML`, links to other files) are refused. `INDIRECT` may take only a cell reference or one quoted text without `#`, and a `HYPERLINK` address must be a web (`https://`, `http://`) or email (`mailto:`) address on its own: it can't be joined to a cell. Email links take no `?subject=` or other parameters.
+- Words that look like dates, such as "Jan 2026", stay text instead of becoming a number, and `TRUE` and `FALSE` show as booleans.
 - A pivot table doesn't update itself when its data changes; ask Claude to make it again, or use Data > Pivot Table > Refresh.
 
 ### Impress
@@ -94,7 +95,7 @@ Claude sees an outline of each slide: title, body, notes, other text, and the po
 
 Shapes can be rectangles, rounded rectangles, ellipses, hexagons, octagons, diamonds, triangles, parallelograms, chevrons, arrows, arrow tabs, rings, arcs, lines and text boxes, and each can have a gradient at any angle, a glow, a soft shadow, a rotation and its own font. When you ask for a new deck, a theme or a restyle, Claude is asked to design it: a visual idea that runs through the deck, a palette and type sizes, and a layout that suits each slide (cards, a big number, a process, a comparison) rather than a title and bullets everywhere, with the detail in the speaker notes. Smaller requests change only what you ask for.
 
-Claude can also add tables and charts to slides, place pictures you add with the Add picture button (on one slide, or on every slide for something like a logo), and turn slide text into web or email links. Charts in slides take numbers Claude writes into the chart, not cells from a spreadsheet.
+Claude can also add tables and charts to slides, place pictures you add with the Add picture button (on one slide, or on every slide for something like a logo), and turn slide text into web or email links. Charts in slides take numbers Claude writes into the chart, not cells from a spreadsheet; a decimal comma such as `1,5` is refused rather than read as 15. Resizing a picture with only a width or a height keeps its shape.
 
 Claude cannot see the slides it makes. It works from numbers, so layout quality depends on how well it estimates.
 
@@ -113,8 +114,8 @@ Text edits only work in Normal view. In Outline and Slide Sorter view LibreOffic
 - The text of your message and the document content you choose to send go to the Anthropic API. Nothing else is sent anywhere, and the extension has no telemetry.
 - Pictures you add with Add picture are never sent. Claude is told each one's file name and size in pixels, so give pictures names you are happy to share.
 - Claude can also read more of your file when it uses a read tool, and what it reads is sent on the same terms. In Calc, the menu setting above decides whether that tool exists.
-- Your API key is stored in plain text in `claude_libreoffice.json` in your LibreOffice profile folder. On Linux and macOS the file is readable only by you (mode 0600). If you prefer, leave the key out of Settings and set the `ANTHROPIC_API_KEY` environment variable instead. The key is never logged or shown in error messages.
-- Text inside a document could try to steer Claude, for example a cell that says "delete this sheet". The prompts tell Claude to treat file content as data, and the edits are limited to the open file and can be undone (see the one exception above). Links Claude adds can only point to web or email addresses, never to files or macros. That reduces the risk but does not remove it, so be careful with files from people you do not trust.
+- Your API key is stored in plain text in `claude_libreoffice.json` in your LibreOffice profile folder. On Linux and macOS the file is readable only by you (mode 0600). If you prefer, leave the key out of Settings and set the `ANTHROPIC_API_KEY` environment variable instead. The key is never logged or shown in error messages; a key with a line break or a hidden character is refused with a message that doesn't repeat it. Uninstalling the extension leaves that file in the profile folder, so tick "Remove the saved key" in Settings before you uninstall, or delete the file.
+- Text inside a document could try to steer Claude, for example a cell that says "delete this sheet". The prompts tell Claude to treat file content as data, and the edits are limited to the open file and can be undone (see the one exception above). Links Claude adds can only point to web or email addresses, never to files or macros. A tool that wasn't offered for the message can't run even if Claude asks for it. That reduces the risk but does not remove it, so be careful with files from people you do not trust.
 - Keep personal information out of what you send when you can. If you work with student, client or health records, use the menu to send the selection or nothing, and check your organisation's rules before using any cloud AI service.
 
 ## Models and cost
@@ -127,6 +128,8 @@ The default model is Claude Opus 5.5. Settings also offers Sonnet 5.5, Haiku 5.5
 - Slide shows with Claude's transitions and animations are tested by playing them in LibreOffice on a virtual screen and clicking through to the end, on Linux only.
 - Anything you type while Claude is editing becomes part of Claude's undo step, so wait until it finishes.
 - With tracked changes on, deleted text still shows in the document text that Claude reads on the next turn.
+- `INDIRECT` with a cell reference can still read another file if that cell holds such text, or through a named range; the check can't close that, so be careful with spreadsheets from people you don't trust.
+- Two windows on one Calc document: a message sent from the second window clears the first window's queued pictures.
 - Not supported: Writer page margins; pictures from the web (only files you add); charts in Impress that read from a spreadsheet.
 - Charts come back named "Object 1" after an undo followed by a redo. They still work.
 - The ### check measures numbers with your screen's fonts, so it can make a column slightly wider than strictly needed. It only looks at sheets Claude wrote to or formatted in that turn.

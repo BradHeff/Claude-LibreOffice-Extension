@@ -115,6 +115,9 @@ class ClaudePanel(unohelper.Base, XUIElement, XToolPanel, XSidebarPanel, XCompon
         self._undo_doc = None
         self._undo_app = None
         self._tracking_before = None
+        self._allowed = None  # the names of the tools this turn's request offered
+        self._private = False  # the person chose to send none of the file, so tool results hold none of it
+        self._response = None  # the open reply, so Stop can end it while the network is stalled
         self._edits = 0
         self._undo_steps = 0  # the undo history's length before this turn's first edit
         # Pictures added with the Add picture button, for this chat. Claude is told about the ones after
@@ -363,7 +366,7 @@ class ClaudePanel(unohelper.Base, XUIElement, XToolPanel, XSidebarPanel, XCompon
         if event.KeyCode == KEY_RETURN and not event.Modifiers & MOD_SHIFT:
             self._on_main(lambda: self._handle("enter"))
         elif event.KeyCode == KEY_ESCAPE and self._busy:
-            self._on_main(lambda: self._handle("send"))  # while busy, the send button is Stop
+            self._on_main(lambda: self._handle("stop"))  # only stops: the request may have ended by then
 
     def keyReleased(self, event):
         pass
@@ -379,10 +382,12 @@ class ClaudePanel(unohelper.Base, XUIElement, XToolPanel, XSidebarPanel, XCompon
         try:
             if command == "send":
                 if self._busy:
-                    self._cancel.set()
-                    self._set_status("Stopping…")
+                    self._stop()
                 else:
                     self._send()
+            elif command == "stop":
+                if self._busy:
+                    self._stop()
             elif command == "enter":
                 if not self._busy:
                     self._send()
@@ -596,6 +601,8 @@ class ClaudePanel(unohelper.Base, XUIElement, XToolPanel, XSidebarPanel, XCompon
         kind = app.CHOICES[max(self.context.getSelectedItemPos(), 0)][0]
         # Tools that read other parts of the file are left out when the person chose to send none of it.
         tools = chat.tools_for(kind, app.TOOLS, getattr(app, "READ_ONLY_TOOLS", frozenset()))
+        self._allowed = set(tool["name"] for tool in tools)
+        self._private = kind in (chat.CONTEXT_NONE, chat.CONTEXT_SELECTION)  # before "auto" is resolved
         if hasattr(app, "pin"):
             app.pin(doc)
         text = ""
@@ -635,7 +642,7 @@ class ClaudePanel(unohelper.Base, XUIElement, XToolPanel, XSidebarPanel, XCompon
         self._set_status("")
         self._redraw()
         self._tick()
-        model = self.settings.model(api.DEFAULT_MODEL)
+        model = api.usable_model(self.settings.model(api.DEFAULT_MODEL))
         worker = threading.Thread(target=self._work, args=(api_key, model, tools))
         worker.daemon = True
         worker.start()
@@ -668,7 +675,7 @@ class ClaudePanel(unohelper.Base, XUIElement, XToolPanel, XSidebarPanel, XCompon
                                           self.app.SYSTEM_PROMPT, tools,
                                           on_text=self._on_text, cancelled=self._cancel.is_set,
                                           on_activity=self._set_phase, usage=self._usage,
-                                          review=self._review)
+                                          review=self._review, on_response=self._on_response)
         except api.Cancelled:
             error = "Stopped."
         except api.ApiError as failure:
@@ -677,6 +684,15 @@ class ClaudePanel(unohelper.Base, XUIElement, XToolPanel, XSidebarPanel, XCompon
             traceback.print_exc()
             error = "Something went wrong while talking to Claude."
         self._on_main(lambda: self._finish(result, reply, error))
+
+    def _on_response(self, response):
+        self._response = response
+
+    def _stop(self):
+        """Stop the running request, and end its connection so a stalled network can't hold Stop up."""
+        self._cancel.set()
+        self._set_status("Stopping…")
+        api.interrupt(self._response)
 
     def _execute_tool(self, name, arguments):
         """Called on the worker thread: run one edit on the main thread and wait for it."""
@@ -706,6 +722,8 @@ class ClaudePanel(unohelper.Base, XUIElement, XToolPanel, XSidebarPanel, XCompon
         """Run one tool. Returns the text for Claude; the transcript gets a shorter note."""
         doc = self._doc()
         definition = next((t for t in self.app.TOOLS if t["name"] == name), None)
+        if self._allowed is not None and name not in self._allowed:
+            definition = None  # left out of this turn's request, whatever the history shows
         if definition is None:
             raise common.DocumentError("There is no tool called %s." % name)
         common.check_arguments(definition, arguments)  # before any undo group is opened
@@ -713,7 +731,7 @@ class ClaudePanel(unohelper.Base, XUIElement, XToolPanel, XSidebarPanel, XCompon
         if self._undo_doc is None and not reads:
             if hasattr(self.app, "layout_problems"):
                 try:
-                    self._baseline = set(key for key, _ in self.app.layout_problems(doc))
+                    self._baseline = set(key for key, _ in self.app.layout_problems(doc, self._private))
                 except Exception:
                     traceback.print_exc()
             self._undo_steps = len(doc.getUndoManager().getAllUndoActionTitles())
@@ -721,7 +739,7 @@ class ClaudePanel(unohelper.Base, XUIElement, XToolPanel, XSidebarPanel, XCompon
             self._undo_doc, self._undo_app = doc, self.app
             if self.app.SUPPORTS_TRACKING and self.settings.track_changes():
                 self._tracking_before = self.app.set_tracking(doc, True)
-        outcome = self.app.run_tool(doc, name, arguments, self._pictures)
+        outcome = self.app.run_tool(doc, name, arguments, self._pictures, self._private)
         result, note = outcome if isinstance(outcome, tuple) else (outcome, outcome)
         if not reads:
             self._edits += 1
@@ -740,7 +758,7 @@ class ClaudePanel(unohelper.Base, XUIElement, XToolPanel, XSidebarPanel, XCompon
 
         def run():
             try:
-                problems = [text for key, text in self.app.layout_problems(self._doc())
+                problems = [text for key, text in self.app.layout_problems(self._doc(), self._private)
                             if key not in self._baseline][:12]
                 found["problems"] = problems
                 self._flush()
@@ -800,62 +818,61 @@ class ClaudePanel(unohelper.Base, XUIElement, XToolPanel, XSidebarPanel, XCompon
                 finish = getattr(self._undo_app, "finish_turn", None)
                 if finish is not None and not self._disposed:
                     try:
-                        for text in finish(self._undo_doc):  # part of the turn's undo step
+                        for text in finish(self._undo_doc, stopped=(error == "Stopped.")):  # part of the turn's undo step
                             self._add_note(text, error=text.startswith("Couldn't"))
                     except Exception:
                         traceback.print_exc()
-                if self._tracking_before is not None:
-                    self._undo_app.set_tracking(self._undo_doc, self._tracking_before)
-                    stays_on = getattr(self._undo_app, "TRACKING_STAYS_ON", False) and not self._tracking_before
-                    self._tracking_before = None
-                    tracked = True
-                common.end_undo(self._undo_doc)
-                # A header or footer Claude adds is a separate undo step in LibreOffice.
-                steps = len(self._undo_doc.getUndoManager().getAllUndoActionTitles()) - self._undo_steps
+                tracked, stays_on, steps = common.close_turn(
+                    self._undo_doc, self._undo_app, self._tracking_before, self._undo_steps)
             except Exception:
                 traceback.print_exc()
+            self._tracking_before = None
             self._undo_doc = self._undo_app = None
         if self._disposed:
             return
-        self._flush()
-        self._stream_text("", final=True)
-        undo_hint = ""
-        if self._edits:
-            undo_hint = " Claude made %d change%s to the %s; Edit > Undo reverts %s." % (
-                self._edits, "" if self._edits == 1 else "s", self.app.NOUN,
-                ("it" if self._edits == 1 else "them") + (" in %d steps" % steps if steps > 1 else
-                                                          " in one step" if self._edits > 1 else ""))
-            if tracked:
-                undo_hint += " They are tracked changes: accept or reject them in Edit > Track Changes."
-                if stays_on:
-                    undo_hint += " Recording stays on, because in Calc turning it off removes the change marks."
-        if result is not None and result.stop_reason == "refusal":
-            error = "Claude declined this request. Try rewording it."
-        elif result is not None and not reply and not self._edits:
-            error = "Claude returned an empty reply. Try again."
-        if error:
-            self.conversation.rollback_user()
-            self._turns[-1]["items"].append(("error", error))
-            self._note(error, error=True)
-            self._set_status(error + undo_hint)
-        else:
-            self._announced = self._announcing  # Claude has been told about these pictures
-            if reply:
-                self._last_reply = reply
-            status = "Done."
-            if result.stop_reason == "max_tokens":
-                status = "The reply was cut off at the length limit."
-            if self._usage.get("input_tokens") or self._usage.get("output_tokens"):
-                status += " %s tokens in, %s out." % (format(self._usage.get("input_tokens", 0), ","),
-                                                      format(self._usage.get("output_tokens", 0), ","))
-            if self._layout_left:
-                status += " %d layout problem%s left; see the transcript." % (
-                    self._layout_left, "" if self._layout_left == 1 else "s")
-            self._set_status(status + undo_hint)
-        if self._edits:
-            # An Undo can bring the text back to what Claude was last sent, so send it again next time.
-            self.conversation.forget_context()
-        self._set_busy(False)
+        try:
+            self._flush()
+            self._stream_text("", final=True)
+            undo_hint = ""
+            if self._edits:
+                undo_hint = " Claude made %d change%s to the %s; Edit > Undo reverts %s." % (
+                    self._edits, "" if self._edits == 1 else "s", self.app.NOUN,
+                    ("it" if self._edits == 1 else "them") + (" in %d steps" % steps if steps > 1 else
+                                                              " in one step" if self._edits > 1 else ""))
+                if tracked:
+                    undo_hint += " They are tracked changes: accept or reject them in Edit > Track Changes."
+                    if stays_on:
+                        undo_hint += " Recording stays on, because in Calc turning it off removes the change marks."
+            if result is not None and result.stop_reason == "refusal":
+                error = "Claude declined this request. Try rewording it."
+            elif result is not None and not reply and not self._edits:
+                # Cut off inside its first edit: asking again would cost the same and stop at the same place.
+                error = ("The reply hit the length limit before any change was made. Ask for it in smaller parts."
+                         if result.stop_reason == "max_tokens" else "Claude returned an empty reply. Try again.")
+            if error:
+                self.conversation.rollback_user()
+                self._turns[-1]["items"].append(("error", error))
+                self._note(error, error=True)
+                self._set_status(error + undo_hint)
+            else:
+                self._announced = self._announcing  # Claude has been told about these pictures
+                if reply:
+                    self._last_reply = reply
+                status = "Done."
+                if result.stop_reason == "max_tokens":
+                    status = "The reply was cut off at the length limit."
+                if self._usage.get("input_tokens") or self._usage.get("output_tokens"):
+                    status += " %s tokens in, %s out." % (format(self._usage.get("input_tokens", 0), ","),
+                                                          format(self._usage.get("output_tokens", 0), ","))
+                if self._layout_left:
+                    status += " %d layout problem%s left; see the transcript." % (
+                        self._layout_left, "" if self._layout_left == 1 else "s")
+                self._set_status(status + undo_hint)
+            if self._edits:
+                # An Undo can bring the text back to what Claude was last sent, so send it again next time.
+                self.conversation.forget_context()
+        finally:
+            self._set_busy(False)
 
     def _apply(self, action):
         if not self._last_reply:
@@ -877,7 +894,7 @@ class ClaudePanel(unohelper.Base, XUIElement, XToolPanel, XSidebarPanel, XCompon
 
     def _choose_picture(self):
         """Let the person pick a picture file for Claude to place."""
-        planned = os.environ.get("CLAUDE_LO_PICTURE")  # the integration test's stand-in for the dialog
+        planned = common.test_hook("CLAUDE_LO_PICTURE")  # the integration test's stand-in for the dialog
         if planned:
             paths = planned.split(os.pathsep)
             self._picks += 1
