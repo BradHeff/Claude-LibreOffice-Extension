@@ -6,7 +6,7 @@ A sidebar panel that lets you chat with Claude inside LibreOffice Writer, Calc a
 
 This is an independent project. It is not made, endorsed or supported by Anthropic or by The Document Foundation.
 
-Current version: 0.11.2. It is early software that has had one person using it, so expect rough edges (see [Status and limits](#status-and-limits)).
+Current version: 0.12.0. It is early software that has had one person using it, so expect rough edges (see [Status and limits](#status-and-limits)).
 
 ## Screenshots
 
@@ -82,11 +82,11 @@ A few rules apply to what Claude sees and writes:
 
 - A sheet over 5,000 cells is cut to its top rows, and Claude is told so and uses the read tool for the rest.
 - Hidden rows, columns and sheets are not sent. The message says how many were left out.
-- If you choose "Nothing from the sheet" or "Selected cells only", the read tool is removed, so Claude cannot fetch other cells, and the results of its other tools (a new pivot table's rows, a list of headers) leave out the sheet's content. The same goes for "Nothing from the deck" in Impress: a deleted slide's title and the text in a layout warning aren't sent.
+- If you choose "Nothing from the sheet" or "Selected cells only", the read tool is removed, so Claude cannot fetch other cells, and the results of its other tools (a new pivot table's rows, a list of headers) leave out the sheet's content. The same goes for "Nothing" and "Selected only" in Writer and Impress: a tool's result (a deleted paragraph or slide, a shape that can't be found, a layout warning) leaves out the file's text. In Impress, Send also ends any text editing in the slide, so what you were typing in a box is kept before Claude edits.
 - Formulas need semicolons between arguments, as in `=IF(B2>100;"Over";"Under")`. Claude is told this, and the tool result points it out if it forgets. References to another sheet can be written as `Budget!B3` (as in Excel) or `$Budget.B3`.
 - Values are entered as if typed, so `45%` shows as a percentage and `$1,200` as currency. Dates must be written as `2026-11-24`: a date such as `03/04/2026` is refused, because it means different days in different countries. Claude then shows dates the way you want with a format code.
-- Formulas that can reach another machine or file (`WEBSERVICE`, `DDE`, `FILTERXML`, links to other files) are refused. `INDIRECT` may take only a cell reference or one quoted text without `#`, and a `HYPERLINK` address must be a web (`https://`, `http://`) or email (`mailto:`) address on its own: it can't be joined to a cell. Email links take no `?subject=` or other parameters.
-- Words that look like dates, such as "Jan 2026", stay text instead of becoming a number, and `TRUE` and `FALSE` show as booleans.
+- Formulas that can reach another machine or file (`WEBSERVICE`, `DDE`, `FILTERXML`, links to other files) are refused. `INDIRECT` is refused too, because it can be given the address of another file (use `INDEX` or `OFFSET`), and a `HYPERLINK` address must be a web (`https://`, `http://`) or email (`mailto:`) address on its own: it can't be joined to a cell. Email links take no `?subject=` or other parameters.
+- Words and values that look like dates, such as "Jan 2026", `1/2`, `2:1` or `1-2-3`, stay text instead of becoming a date or a number, and `TRUE` and `FALSE` show as booleans. Dates and times written as `2026-11-24` or `2026-11-24 09:30` are read as dates.
 - A pivot table doesn't update itself when its data changes; ask Claude to make it again, or use Data > Pivot Table > Refresh.
 
 ### Impress
@@ -128,7 +128,7 @@ The default model is Claude Opus 5.5. Settings also offers Sonnet 5.5, Haiku 5.5
 - Slide shows with Claude's transitions and animations are tested by playing them in LibreOffice on a virtual screen and clicking through to the end, on Linux only.
 - Anything you type while Claude is editing becomes part of Claude's undo step, so wait until it finishes.
 - With tracked changes on, deleted text still shows in the document text that Claude reads on the next turn.
-- `INDIRECT` with a cell reference can still read another file if that cell holds such text, or through a named range; the check can't close that, so be careful with spreadsheets from people you don't trust.
+- A formula can't be checked for what its cells contain: one that already exists in a sheet, or a hidden column reached through a formula, can still be read by a pivot table or a cell reference. Be careful with spreadsheets from people you don't trust.
 - Two windows on one Calc document: a message sent from the second window clears the first window's queued pictures.
 - Not supported: Writer page margins; pictures from the web (only files you add); charts in Impress that read from a spreadsheet.
 - Charts come back named "Object 1" after an undo followed by a redo. They still work.

@@ -109,44 +109,10 @@ def number_text(value):
     return "%.15g" % value
 
 
-_RISKY_FUNCTIONS = re.compile(r"\b(WEBSERVICE|DDE|FILTERXML)\s*\(", re.I)
+_RISKY_FUNCTIONS = re.compile(r"\b(WEBSERVICE|DDE|FILTERXML)\s*\(")
 _EXTERNAL_REFERENCE = re.compile(r"'(?:[^']|'')*'\s*#")  # 'any name'#$Sheet.A1 reads another file
-_INDIRECT = re.compile(r"\bINDIRECT\s*\(", re.I)
-# What INDIRECT may take: one cell or range (with a sheet in front, perhaps), or one quoted text without #.
-_PLAIN_REFERENCE = re.compile(r"^(?:(?:'[^']+'|\$?[A-Za-z_][\w ]*)[.!])?\$?[A-Za-z]{1,3}\$?\d+"
-                              r"(?::\$?[A-Za-z]{1,3}\$?\d+)?$")
-_QUOTED_TEXT = re.compile(r'^"(?:[^"]|"")*"$')
+_INDIRECT = re.compile(r"\bINDIRECT\s*\(")
 _HYPERLINK = re.compile(r'\bHYPERLINK\s*\(\s*("(?:[^"]|"")*")?', re.I)
-
-
-def _indirect_arguments(text):
-    """The first argument of each INDIRECT( outside double-quoted text, as written."""
-    outside, in_text = [], False
-    for char in text:  # a doubled quote inside text toggles twice, which leaves the state right
-        if char == '"':
-            in_text = not in_text
-        outside.append(not in_text and char != '"')
-    found = []
-    for match in _INDIRECT.finditer(text):
-        if not outside[match.start()]:
-            continue
-        depth, k, in_text = 0, match.end(), False
-        while k < len(text):
-            char = text[k]
-            if char == '"':
-                in_text = not in_text
-            elif not in_text:
-                if char == "(":
-                    depth += 1
-                elif char == ")":
-                    if depth == 0:
-                        break
-                    depth -= 1
-                elif char in ";," and depth == 0:
-                    break
-            k += 1
-        found.append(text[match.end():k].strip())
-    return found
 
 
 def risky_formula(text):
@@ -154,18 +120,18 @@ def risky_formula(text):
     read another file, could send cell contents out, so Claude may not write them."""
     if not text.startswith("="):
         return ""
-    found = _RISKY_FUNCTIONS.search(text)
+    upper = text.upper()  # a letter such as the "fi" ligature becomes the two letters it stands for
+    found = _RISKY_FUNCTIONS.search(upper)
     if found:
-        return "%s can contact another machine, so it isn't allowed in formulas Claude writes." % found.group(1).upper()
+        return "%s can contact another machine, so it isn't allowed in formulas Claude writes." % found.group(1)
     if _EXTERNAL_REFERENCE.search(text):
         return "A reference to another file isn't allowed in formulas Claude writes."
-    for argument in _indirect_arguments(text):
-        if _PLAIN_REFERENCE.match(argument):
-            continue
-        if _QUOTED_TEXT.match(argument) and "#" not in argument:
-            continue
-        return ("INDIRECT may take only a cell reference (such as A1 or $Budget.B3) or one quoted text without "
-                "#, because an address built with & could point at another file.")
+    # Anywhere in the formula, whatever the quotes around it: a pattern that tried to tell safe uses from
+    # unsafe ones was got past in three audits, because the address can be built with &, held in a cell,
+    # or written as R1C1 text.
+    if _INDIRECT.search(upper):
+        return ("INDIRECT isn't allowed in formulas Claude writes, because it can be given the address of "
+                "another file. Refer to the cell directly, or use INDEX or OFFSET.")
     for found in _HYPERLINK.finditer(text):
         address = found.group(1)
         after = text[found.end():].lstrip()[:1]
@@ -178,7 +144,8 @@ def risky_formula(text):
     return ""
 
 
-_SHEET_REFERENCE = re.compile(r"('(?:[^']|'')+'|[A-Za-z_][A-Za-z0-9_]*)!(?=\$?[A-Za-z]{1,3}(?:\$?\d|:))")
+_SHEET_REFERENCE = re.compile(r"((?<![\w.'$])(?:'(?:[^']|'')+'|[^\W\d][\w.]*))!(?=\$?[A-Za-z]{1,3}(?:\$?\d|:))")
+_PLAIN_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _CELL_LIKE = re.compile(r"^[A-Za-z]{1,3}\d+$")
 
 
@@ -191,7 +158,11 @@ def calc_references(formula):
 
     def sheet(match):
         name = match.group(1)
-        return match.group(0) if _CELL_LIKE.match(name) else "$%s." % name
+        if _CELL_LIKE.match(name):
+            return match.group(0)
+        if not name.startswith("'") and not _PLAIN_NAME.match(name):
+            name = "'%s'" % name  # accents or a dot in the name
+        return "$%s." % name
 
     parts = formula.split('"')
     for i in range(0, len(parts), 2):  # the even parts are outside string literals
@@ -226,15 +197,19 @@ def typed_format(text):
     return None
 
 
+_ISO_DATE_TIME = re.compile(r"^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2})?)?$")
+
+
 def reads_as_text(text):
-    """True for words that LibreOffice would turn into a date or another bare number when written, such as
-    "Jan 2026" (46023). A plain number, a time, a percentage, TRUE and FALSE are not words."""
+    """True for a value that LibreOffice would turn into a date, a time or another bare number when written,
+    such as "Jan 2026" (46023), "1/2" (46024) or "2:1". Only a plain number, a value typed_format knows
+    (a percentage, an amount, a time, TRUE and FALSE) and an ISO date are left for LibreOffice to read."""
     text = text.strip()
-    if not any(char.isalpha() for char in text) or typed_format(text):
+    if not text or typed_format(text) or _ISO_DATE_TIME.match(text):
         return False
     try:
         float(text.replace(",", ""))
-        return False  # 1e5
+        return False  # 1500, -3.5, 1e5
     except ValueError:
         return True
 

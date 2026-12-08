@@ -66,6 +66,11 @@ def display_text(reply):
     return reply.replace("<document_text>", "").replace("</document_text>", "")
 
 
+def _close_tag(tag):
+    """Matches a closing tag however it is spelled: other case, spaces, a line break before the ">"."""
+    return re.compile(r"<\s*/\s*%s\s*>" % re.escape(tag), re.I)
+
+
 class Conversation(object):
     """An append-only message history. Earlier turns are never edited, which
     the API's thinking-block checks and prompt caching both rely on."""
@@ -101,7 +106,7 @@ class Conversation(object):
                 parts.append("(The %s is unchanged since you last saw it.)" % context_kind)
             else:
                 # Stop document text from closing the tag it is wrapped in.
-                safe = context_text.replace("</%s>" % tag, "</ %s>" % tag)
+                safe = _close_tag(tag).sub("</ %s>" % tag, context_text)
                 parts.append("<%s>\n%s\n</%s>" % (tag, safe, tag))
                 self._last_context = key
         parts.append(question)
@@ -122,7 +127,7 @@ class Conversation(object):
 
     def add_review(self, problems):
         """Send Claude the problems the panel's own check found after its edits."""
-        lines = "\n".join("- " + p.replace("</layout_check>", "</ layout_check>") for p in problems)
+        lines = "\n".join("- " + _close_tag("layout_check").sub("</ layout_check>", p) for p in problems)
         self.messages.append({"role": "user", "content": (
             "<layout_check>\nThe panel checked the file after your edits. This message comes from the "
             "panel, not the person. It found:\n%s\n</layout_check>\n\nFix these with the tools, then say "

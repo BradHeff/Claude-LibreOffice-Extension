@@ -11,6 +11,7 @@ import http.client
 import json
 import os
 import socket
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -208,11 +209,69 @@ class MessageAccumulator(object):
         return out
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never follow a redirect: the request carries the API key, and a filtering proxy or captive portal
+    that redirects must not be sent it. A redirect becomes an HTTPError."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _open_url(request, timeout):
+    return urllib.request.build_opener(_NoRedirect).open(request, timeout=timeout)
+
+
+def _open(opener, request, cancelled):
+    """Open the connection. With a `cancelled` check it is opened on another thread and waited for in short
+    slices, so Stop works before the server has sent anything (a stalled network can hold a plain open for
+    the whole timeout). A connection that arrives after Stop is closed."""
+    if not cancelled:
+        return opener(request, timeout=TIMEOUT_SECONDS)
+    box, lock, done = {}, threading.Lock(), threading.Event()
+
+    def work():
+        try:
+            response = opener(request, timeout=TIMEOUT_SECONDS)
+        except BaseException as error:  # noqa: BLE001 (passed on to the caller)
+            box["error"] = error
+        else:
+            with lock:
+                if box.get("abandoned"):
+                    _close_quietly(response)
+                else:
+                    box["response"] = response
+        finally:
+            done.set()
+
+    threading.Thread(target=work, daemon=True).start()
+    while not done.wait(0.1):
+        if cancelled():
+            with lock:
+                box["abandoned"] = True
+                _close_quietly(box.pop("response", None))
+            raise Cancelled()
+    if "error" in box:
+        raise box["error"]
+    return box["response"]
+
+
+def _close_quietly(response):
+    try:
+        if response is not None:
+            response.close()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _api_error(status, kind, message):
     retryable = status in (408, 409, 429) or (status is not None and status >= 500)
     if kind in ("overloaded_error", "api_error", "rate_limit_error"):
         retryable = True
-    if status == 401 or kind == "authentication_error":
+    if status in (301, 302, 303, 307, 308):
+        text = ("The Claude API address redirected somewhere else, so the request was not sent on. "
+                "A network filter may be in the way.")
+        message = None
+    elif status == 401 or kind == "authentication_error":
         text = "The API key was rejected. Check it in Settings."
     elif status == 403 or kind == "permission_error":
         text = "This API key isn't allowed to use that model or feature."
@@ -307,7 +366,7 @@ def stream_message(api_key, model, system, messages, on_text=None, cancelled=Non
         # Say nothing about the key itself: the HTTP library would put all of it in its error.
         raise ApiError("The API key has characters that can't be sent (a line break or a hidden character). "
                        "Enter it again in Settings.")
-    opener = opener or urllib.request.urlopen
+    opener = opener or _open_url
     body, headers = build_request(api_key, model, system, messages, tools)
     data = json.dumps(body).encode("utf-8")
     attempt = 0
@@ -316,7 +375,7 @@ def stream_message(api_key, model, system, messages, on_text=None, cancelled=Non
             raise Cancelled()
         request = urllib.request.Request(api_url(), data=data, headers=headers, method="POST")
         try:
-            response = opener(request, timeout=TIMEOUT_SECONDS)
+            response = _open(opener, request, cancelled)
             break
         except urllib.error.HTTPError as error:
             failure = _error_from_http(error)
@@ -343,7 +402,7 @@ def stream_message(api_key, model, system, messages, on_text=None, cancelled=Non
                 on_block(event["content_block"].get("type"))
             if delta and on_text:
                 on_text(delta)
-    except (OSError, ValueError, LookupError, AttributeError, http.client.HTTPException) as error:
+    except (OSError, ValueError, LookupError, AttributeError, TypeError, http.client.HTTPException) as error:
         if cancelled and cancelled():
             raise Cancelled()  # Stop ended the connection
         raise ApiError("The connection to the Claude API was lost: %s" % error)

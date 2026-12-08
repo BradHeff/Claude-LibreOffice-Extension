@@ -407,9 +407,15 @@ def whole_text(doc):
                 ("HeaderIsOn", "HeaderText", "[Page header] ", lines),
                 ("FooterIsOn", "FooterText", "[Page footer] ", footers)):
             if getattr(style, switch):
-                content = getattr(style, source).getString().strip()
-                if content:
-                    target.append(label + content.replace("\n", " / "))
+                shown = [(label, getattr(style, source))]
+                if not getattr(style, "HeaderIsShared" if switch == "HeaderIsOn" else "FooterIsShared", True):
+                    shown.append((label.replace("] ", ", left page] "), getattr(style, source + "Left")))
+                if not getattr(style, "FirstIsShared", True):
+                    shown.append((label.replace("] ", ", first page] "), getattr(style, source + "First")))
+                for heading, text_object in shown:
+                    content = text_object.getString().strip()
+                    if content:
+                        target.append(heading + content.replace("\n", " / "))
     lines += _body_lines(doc, doc.getText())
     links = _links_line(doc)
     if links:
@@ -511,7 +517,8 @@ def _find_one(doc, text, prefer_body=True):
     matches = _find(doc, text)
     if not matches:
         raise DocumentError('"%s" was not found in the document. Copy the text exactly as it '
-                            'appears, without the view\'s markers.' % _short(text))
+                            'appears, without the view\'s markers. If the paragraph has a footnote number, page '
+                            'number or other field, use text from one side of it.' % _short(text))
     if len(matches) > 1 and prefer_body:
         # A title often repeats in the page header; the paragraph tools mean the one in the body.
         body = [hit for hit in matches if not _in_page_margin(doc, hit)]
@@ -601,6 +608,10 @@ def _document_end(doc):
     (cursor, whether a paragraph was added)."""
     cursor = doc.getText().createTextCursor()
     cursor.gotoEnd(False)
+    if getattr(cursor, "DocumentIndex", None) is not None:
+        # Text written inside an index is lost the next time it is updated, which insert_contents does.
+        raise DocumentError("The document ends in a table of contents or index, so text can't be added at the "
+                            "end. Give an anchor, a paragraph before it.")
     last = doc.getText().createTextCursorByRange(cursor)
     last.gotoStartOfParagraph(True)
     # A paragraph holding only a picture has no text, but it isn't empty.
@@ -713,18 +724,45 @@ def _fill_table(table, rows):
         table.HeaderRowCount = 1
 
 
-def delete_paragraph(doc, anchor):
+def _quoted(removed, anchor, private):
+    """How a result names a paragraph: by its own text, or when nothing may be sent by the text Claude gave."""
+    return 'containing "%s"' % _short(anchor) if private else '"%s"' % _short(removed)
+
+
+def _paragraph_count(text):
+    count, parts = 0, text.createEnumeration()
+    while parts.hasMoreElements():
+        parts.nextElement()
+        count += 1
+    return count
+
+
+def delete_paragraph(doc, anchor, private=False):
     cursor = _paragraph_cursor(doc, anchor)
     cursor.gotoStartOfParagraph(False)
     cursor.gotoEndOfParagraph(True)
     removed = cursor.getString()
     paragraph = cursor.createEnumeration().nextElement()
-    try:
-        cursor.getText().removeTextContent(paragraph)
-    except Exception:
-        # The only paragraph in a document, cell or text box can't be removed; empty it.
+    text = cursor.getText()
+    before = _paragraph_count(text)
+    if before > 1 and doc.RecordChanges:
+        # removeTextContent does nothing while changes are recorded, so delete with a cursor, which is
+        # recorded as a tracked deletion: the paragraph and the break after it, or before it for the last.
+        cursor.gotoStartOfParagraph(False)
+        if not cursor.gotoNextParagraph(True):
+            cursor = text.createTextCursorByRange(paragraph.getStart())
+            cursor.goLeft(1, False)
+            cursor.gotoRange(paragraph.getEnd(), True)
         cursor.setString("")
-    return 'Deleted the paragraph "%s"' % _short(removed)
+        return 'Deleted the paragraph %s (tracked)' % _quoted(removed, anchor, private)
+    if before > 1:
+        text.removeTextContent(paragraph)
+        if _paragraph_count(text) < before:
+            return 'Deleted the paragraph %s' % _quoted(removed, anchor, private)
+    # The only paragraph in a document, cell or text box can't be removed; empty it.
+    cursor.setString("")
+    return 'Emptied the paragraph %s (a document, cell or text box keeps its last paragraph)' % _quoted(
+        removed, anchor, private)
 
 
 def _table_row(doc, anchor):
@@ -741,7 +779,10 @@ def _table_row(doc, anchor):
 
 def add_table_row(doc, anchor, cells, position="after"):
     table, row = _table_row(doc, anchor)
-    columns = table.getColumns().getCount()
+    # The cells in the anchor's row, not the table's columns: a merged title row has fewer, and the
+    # columns count would give the wrong number for it or for the rows around it.
+    columns = sum(1 for name in table.getCellNames()
+                  if _CELL_NAME.match(name) and int(_CELL_NAME.match(name).group(2)) == row + 1)
     if len(cells) > columns:
         raise DocumentError("The table has %d columns but %d cells were given."
                             % (columns, len(cells)))
@@ -774,6 +815,24 @@ def _points(value, label):
     if value < 0 or value > 500:
         raise DocumentError("%s is in points, between 0 and 500." % label)
     return int(round(value * 35.278))  # points to 1/100 mm
+
+
+def _check_options(font_size=0, text_color="", highlight="", background="", space_before=None,
+                   space_after=None, line_spacing=0, indent=None):
+    """Check every formatting option before any is applied, so an error never leaves part of the
+    formatting in the file (and in the undo step) while Claude is told nothing was done."""
+    if font_size and not 1 <= font_size <= 400:
+        raise DocumentError("font_size is in points, between 1 and 400.")
+    for colour in (text_color, highlight, background):
+        if colour and colour != "none":
+            _color(colour)
+    for value, label in ((space_before, "space_before_pt"), (space_after, "space_after_pt")):
+        if value is not None:
+            _points(value, label)
+    if line_spacing and not 50 <= line_spacing <= 300:
+        raise DocumentError("line_spacing_percent is between 50 and 300.")
+    if indent is not None and not 0 <= indent <= 30:
+        raise DocumentError("indent_cm is between 0 and 30.")
 
 
 def _character_changes(target, bold, italic, underline, font_name, font_size, text_color):
@@ -846,6 +905,7 @@ def _paragraph_changes(target, alignment, space_before, space_after, line_spacin
 
 def format_text(doc, find, bold="keep", italic="keep", underline="keep", font_name="", font_size=0,
                 text_color="", highlight=""):
+    _check_options(font_size, text_color, highlight)
     found = _find_one(doc, find)
     changes = _character_changes(found, bold, italic, underline, font_name, font_size, text_color)
     if highlight == "none":
@@ -864,7 +924,7 @@ _COMMON_STYLES = ("Title", "Subtitle", "Heading 1", "Heading 2", "Heading 3", "B
                   "Block Quotation", "Default Paragraph Style")
 
 
-def _style_named(doc, name):
+def _style_named(doc, name, private=False):
     """The paragraph style with this name, as LibreOffice shows it (Body Text) or as it is stored
     (Text body); case does not matter. Raises an error naming styles that exist."""
     styles = doc.getStyleFamilies().getByName("ParagraphStyles")
@@ -879,8 +939,11 @@ def _style_named(doc, name):
         style = styles.getByName(existing)
         if style.DisplayName.lower() == wanted:
             return existing, style
+    if private:
+        raise DocumentError('There is no paragraph style called "%s". Styles you can use include %s.'
+                            % (name, ", ".join(_COMMON_STYLES)))
     in_use = sorted(set(_display_name(doc, p.ParaStyleName) for p in doc.getText()
-                        if p.supportsService("com.sun.star.text.Paragraph")))
+                        if p.supportsService("com.sun.star.text.Paragraph")))[:40]
     raise DocumentError('There is no paragraph style called "%s". Styles you can use include %s. Styles '
                         'used in this document: %s. For a list, use the list option instead of a style.'
                         % (name, ", ".join(_COMMON_STYLES), ", ".join(in_use)))
@@ -899,12 +962,16 @@ def _display_name(doc, name, cache=None):
 
 def format_paragraph(doc, anchor, style="", alignment="keep", space_before_pt=None, space_after_pt=None,
                      line_spacing_percent=0, indent_cm=None, background="", list_kind="keep",
-                     page_break_before="keep"):
+                     page_break_before="keep", private=False):
+    _check_options(0, "", "", background, space_before_pt, space_after_pt, line_spacing_percent, indent_cm)
+    if list_kind != "keep" and list_kind not in _LIST_STYLES and list_kind != "none":
+        raise DocumentError("list is one of keep, bullet, numbered, none.")
+    style_name = _style_named(doc, style, private)[0] if style else None
     found = _find_one(doc, anchor)
     cursor = found.getText().createTextCursorByRange(found)
     changes = []
     if style:
-        cursor.ParaStyleName = _style_named(doc, style)[0]
+        cursor.ParaStyleName = style_name
         changes.append("style " + style)
     if list_kind != "keep":
         if list_kind not in _LIST_STYLES and list_kind != "none":
@@ -926,8 +993,10 @@ def format_paragraph(doc, anchor, style="", alignment="keep", space_before_pt=No
 
 def set_style(doc, style, bold="keep", italic="keep", font_name="", font_size=0, text_color="",
               alignment="keep", space_before_pt=None, space_after_pt=None, line_spacing_percent=0,
-              background=""):
-    name, target = _style_named(doc, style)
+              background="", private=False):
+    name, target = _style_named(doc, style, private)
+    _check_options(font_size, text_color, "", background, space_before_pt, space_after_pt,
+                   line_spacing_percent)
     changes = _character_changes(target, bold, italic, "keep", font_name, font_size, text_color)
     changes += _paragraph_changes(target, alignment, space_before_pt, space_after_pt,
                                   line_spacing_percent, None, background)
@@ -1033,6 +1102,38 @@ def _page_styles_in_use(doc):
 _FIELDS = re.compile(r"(\{page\}|\{pages\})")
 
 
+def _header_texts(style, part):
+    """The texts of a header or footer on a page style: the usual one, and the left-page and first-page
+    ones when the style keeps them apart."""
+    names = ["HeaderText", "HeaderTextLeft", "HeaderTextFirst"] if part == "header" else [
+        "FooterText", "FooterTextLeft", "FooterTextFirst"]
+    texts = [getattr(style, names[0])]
+    if not getattr(style, "HeaderIsShared" if part == "header" else "FooterIsShared", True):
+        texts.append(getattr(style, names[1]))
+    if not getattr(style, "FirstIsShared", True):
+        texts.append(getattr(style, names[2]))
+    return texts
+
+
+def _write_header_text(doc, target, text, alignment):
+    cursor = target.createTextCursor()
+    cursor.gotoStart(False)
+    cursor.gotoEnd(True)
+    cursor.setString("")
+    for piece in _FIELDS.split(text):
+        if piece in ("{page}", "{pages}"):
+            field = doc.createInstance("com.sun.star.text.textfield." +
+                                       ("PageNumber" if piece == "{page}" else "PageCount"))
+            field.NumberingType = 4  # com.sun.star.style.NumberingType.ARABIC
+            if piece == "{page}":
+                field.SubType = uno.Enum("com.sun.star.text.PageNumberType", "CURRENT")
+            target.insertTextContent(cursor, field, False)
+        elif piece:
+            target.insertString(cursor, piece, False)
+    cursor.gotoStart(False)
+    cursor.ParaAdjust = _ADJUST[alignment]
+
+
 def set_header_footer(doc, part, text, alignment="center"):
     """Write the header or footer of every page style in use; {page} and {pages} become page number
     and page count fields. Empty text removes it."""
@@ -1053,10 +1154,11 @@ def set_header_footer(doc, part, text, alignment="center"):
             raise DocumentError("The document has no %s." % part)
         for style in styles:
             if getattr(style, switch):
-                cursor = getattr(style, content).createTextCursor()
-                cursor.gotoStart(False)
-                cursor.gotoEnd(True)
-                cursor.setString("")
+                for target in _header_texts(style, part):
+                    cursor = target.createTextCursor()
+                    cursor.gotoStart(False)
+                    cursor.gotoEnd(True)
+                    cursor.setString("")
         return ("Emptied the %s. Its space stays on the page; to remove it, turn it off with Insert > "
                 "Header and Footer." % part)
     added = False
@@ -1066,23 +1168,8 @@ def set_header_footer(doc, part, text, alignment="center"):
             added = True
         if not getattr(style, switch):
             raise DocumentError("LibreOffice didn't add the %s." % part)
-        target = getattr(style, content)
-        cursor = target.createTextCursor()
-        cursor.gotoStart(False)
-        cursor.gotoEnd(True)
-        cursor.setString("")
-        for piece in _FIELDS.split(text):
-            if piece in ("{page}", "{pages}"):
-                field = doc.createInstance("com.sun.star.text.textfield." +
-                                           ("PageNumber" if piece == "{page}" else "PageCount"))
-                field.NumberingType = 4  # com.sun.star.style.NumberingType.ARABIC
-                if piece == "{page}":
-                    field.SubType = uno.Enum("com.sun.star.text.PageNumberType", "CURRENT")
-                target.insertTextContent(cursor, field, False)
-            elif piece:
-                target.insertString(cursor, piece, False)
-        cursor.gotoStart(False)
-        cursor.ParaAdjust = _ADJUST[alignment]
+        for target in _header_texts(style, part):
+            _write_header_text(doc, target, text, alignment)
     if added:
         return ("Added the %s: %s. LibreOffice keeps adding a %s as its own undo step, so undoing this "
                 "turn takes more than one Undo." % (part, _short(text), part))
@@ -1166,9 +1253,15 @@ def add_link(doc, text, url):
 
 
 def _text_width(doc, cursor):
-    """The width between the margins of the page the cursor is on, in 1/100 mm."""
+    """The width between the margins of the page the cursor is on, in 1/100 mm; one column's, on a page of
+    several."""
     style = doc.getStyleFamilies().getByName("PageStyles").getByName(cursor.PageStyleName or "Standard")
-    return style.Width - style.LeftMargin - style.RightMargin
+    columns = 1
+    try:
+        columns = max(1, style.TextColumns.getColumnCount())
+    except Exception:  # noqa: BLE001 (a style without columns)
+        pass
+    return (style.Width - style.LeftMargin - style.RightMargin) // columns
 
 
 def _place_graphic(doc, graphic, prefix, anchor, position, width_cm, alignment):
@@ -1187,9 +1280,10 @@ def _place_graphic(doc, graphic, prefix, anchor, position, width_cm, alignment):
         raise DocumentError("A picture in a table cell needs a width_cm: the cell is narrower than the text, "
                             "so there is no usual width to give it.")
     width = int(width_cm * 1000) if width_cm else 0
-    if width and room and width > room:
+    limit = room or _text_width(doc, probe)  # in a table cell too, nothing is wider than the page's text
+    if width and width > limit:
         raise DocumentError("That is wider than the text (%s cm). Give a width of at most that."
-                            % design.number(round(room / 1000.0, 1)))
+                            % design.number(round(limit / 1000.0, 1)))
     if cursor is None:
         cursor, _ = _document_end(doc)
         style = None
@@ -1218,9 +1312,15 @@ def _place_graphic(doc, graphic, prefix, anchor, position, width_cm, alignment):
 
 
 def _text_height(doc, cursor):
-    """The height between the margins of the page the cursor is on, in 1/100 mm."""
+    """The height of the body of the page the cursor is on, in 1/100 mm: between the margins, less the
+    header and footer when they are on."""
     style = doc.getStyleFamilies().getByName("PageStyles").getByName(cursor.PageStyleName or "Standard")
-    return style.Height - style.TopMargin - style.BottomMargin
+    height = style.Height - style.TopMargin - style.BottomMargin
+    if style.HeaderIsOn:
+        height -= style.HeaderHeight
+    if style.FooterIsOn:
+        height -= style.FooterHeight
+    return max(height, 1)
 
 
 def _finish_graphic(doc, cursor, item, name, width, ratio, description):
@@ -1276,12 +1376,15 @@ def insert_diagram(doc, svg, anchor, position="after", width_cm=0, alignment="ce
                                         design.number(round(item.Size.Height / 1000.0, 1)))
 
 
-def delete_picture(doc, name):
+def delete_picture(doc, name, private=False):
     graphics = doc.getGraphicObjects()
     match = next((n for n in graphics.getElementNames() if n.lower() == name.strip().lower()), None)
     if match is None:
+        if private:
+            raise DocumentError("There is no picture with that name.")
+        names = graphics.getElementNames()
         raise DocumentError('There is no picture called "%s". The pictures are: %s.' % (
-            name, ", ".join(graphics.getElementNames()) or "none"))
+            name, ", ".join(names[:30]) + (", …" if len(names) > 30 else "") or "none"))
     item = graphics.getByName(match)
     anchor = item.getAnchor()
     if anchor is None:
@@ -1294,6 +1397,10 @@ def delete_picture(doc, name):
     if alone and item.AnchorType.value == "AS_CHARACTER" and cursor.TextTable is None:
         paragraph = cursor.createEnumeration().nextElement()
         others = [c for c in _anchored(paragraph) if c != item]
+        contents = paragraph.createContentEnumeration("com.sun.star.text.TextContent")
+        while contents.hasMoreElements():  # a frame anchored to the paragraph goes with it otherwise
+            if contents.nextElement() != item:
+                others.append(None)
         if not others:
             text.removeTextContent(paragraph)  # its own paragraph goes with it, so no empty line is left
             if not graphics.hasByName(match):
@@ -1316,7 +1423,7 @@ def _anchored(paragraph):
 
 def run_tool(doc, name, arguments, attached=(), private=False):
     """Run one of Claude's editing tools. Returns a description of the edit. `attached` lists the pictures
-    the person added with the panel's Add picture button. (`private` matters to Calc and Impress only.)"""
+    the person added with the panel's Add picture button. With `private` set (the person chose to send nothing, or only the selection) no result carries text from the file that Claude did not supply."""
     if name == "replace_text":
         return replace_text(doc, arguments["find"], arguments["replace"],
                             bool(arguments.get("replace_all")))
@@ -1337,14 +1444,14 @@ def run_tool(doc, name, arguments, attached=(), private=False):
                                 arguments.get("space_before_pt"), arguments.get("space_after_pt"),
                                 arguments.get("line_spacing_percent", 0),
                                 arguments.get("indent_cm"), arguments.get("background", ""),
-                                arguments.get("list", "keep"), arguments.get("page_break_before", "keep"))
+                                arguments.get("list", "keep"), arguments.get("page_break_before", "keep"), private)
     if name == "set_style":
         return set_style(doc, arguments["style"], arguments.get("bold", "keep"),
                          arguments.get("italic", "keep"), arguments.get("font_name", ""),
                          arguments.get("font_size", 0), arguments.get("text_color", ""),
                          arguments.get("alignment", "keep"), arguments.get("space_before_pt"),
                          arguments.get("space_after_pt"), arguments.get("line_spacing_percent", 0),
-                         arguments.get("background", ""))
+                         arguments.get("background", ""), private)
     if name == "format_table":
         return format_table(doc, arguments["anchor"], arguments.get("header_background", ""),
                             arguments.get("header_text_color", ""), arguments.get("band_color", ""),
@@ -1352,7 +1459,7 @@ def run_tool(doc, name, arguments, attached=(), private=False):
     if name == "add_comment":
         return add_comment(doc, arguments["anchor"], arguments["comment"])
     if name == "delete_paragraph":
-        return delete_paragraph(doc, arguments["anchor"])
+        return delete_paragraph(doc, arguments["anchor"], private)
     if name == "add_table_row":
         return add_table_row(doc, arguments["anchor"], list(arguments["cells"]),
                              arguments.get("position", "after"))
@@ -1375,5 +1482,5 @@ def run_tool(doc, name, arguments, attached=(), private=False):
                               arguments.get("width_cm", 0), arguments.get("alignment", "center"),
                               arguments.get("description", ""))
     if name == "delete_picture":
-        return delete_picture(doc, arguments["name"])
+        return delete_picture(doc, arguments["name"], private)
     raise DocumentError("There is no tool called %s." % name)

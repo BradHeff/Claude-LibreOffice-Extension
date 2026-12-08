@@ -98,8 +98,9 @@ def check_arguments(definition, arguments):
                 raise DocumentError('%s: every item of "%s" must be a %s.' % (name, key, wanted))
 
 
-# A mail link takes no ?parameters: some mail programs would attach a file or add a hidden recipient.
-_LINK = re.compile(r"^(https?://[^\s\"'<>]+|mailto:[^\s\"'<>@?]+@[^\s\"'<>@?]+)$", re.I)
+# A mail link takes one address and no ?parameters: some mail programs would attach a file or add a hidden
+# recipient (a second address after "," or ";", or an encoded one after "%", or a parameter after "&").
+_LINK = re.compile(r"^(https?://[^\s\"'<>]+|mailto:[^\s\"'<>@?,;%&]+@[^\s\"'<>@?,;%&]+)$", re.I)
 
 
 def link_problem(url):

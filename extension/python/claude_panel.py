@@ -853,7 +853,11 @@ class ClaudePanel(unohelper.Base, XUIElement, XToolPanel, XSidebarPanel, XCompon
                 self.conversation.rollback_user()
                 self._turns[-1]["items"].append(("error", error))
                 self._note(error, error=True)
-                self._set_status(error + undo_hint)
+                spent = ""
+                if self._usage.get("input_tokens") or self._usage.get("output_tokens"):
+                    spent = " %s tokens in, %s out." % (format(self._usage.get("input_tokens", 0), ","),
+                                                        format(self._usage.get("output_tokens", 0), ","))
+                self._set_status(error + spent + undo_hint)
             else:
                 self._announced = self._announcing  # Claude has been told about these pictures
                 if reply:

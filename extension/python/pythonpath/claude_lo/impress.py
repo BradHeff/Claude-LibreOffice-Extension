@@ -11,11 +11,11 @@ from com.sun.star.beans import UnknownPropertyException
 from com.sun.star.awt.FontSlant import ITALIC as SLANT_ITALIC, NONE as SLANT_NONE
 from com.sun.star.awt.GradientStyle import LINEAR
 from com.sun.star.document import XUndoAction
-from com.sun.star.drawing.FillStyle import GRADIENT, NONE as FILL_NONE, SOLID
+from com.sun.star.drawing.FillStyle import BITMAP, GRADIENT, HATCH, NONE as FILL_NONE, SOLID
 from com.sun.star.drawing.TextVerticalAdjust import BOTTOM, TOP, CENTER as MIDDLE
 from com.sun.star.drawing.LineStyle import NONE as LINE_NONE, SOLID as LINE_SOLID
 from com.sun.star.style.ParagraphAdjust import CENTER, LEFT, RIGHT
-from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
+from com.sun.star.text.ControlCharacter import LINE_BREAK, PARAGRAPH_BREAK
 
 from claude_lo import calc, chat, common, design, outline, pictures
 from claude_lo.undo import (RELEASERS as _RELEASERS, Action as _Action,  # noqa: F401
@@ -622,12 +622,25 @@ def _render(doc, page):
                                 _animation_lines(page))
 
 
+def pin(doc):
+    """End any text editing in the slide as a turn starts. A box the person is typing in holds its text in
+    an edit engine, which writes it back over whatever Claude sets through the API when editing ends, so
+    Claude's edit would be lost. Showing the same page again ends the editing and keeps what was typed."""
+    controller = doc.getCurrentController()
+    try:
+        controller.setCurrentPage(controller.getCurrentPage())
+    except Exception:  # noqa: BLE001 (Outline and Slide Sorter view have no current page to set)
+        pass
+
+
 def _current_page(doc):
+    """The slide in front. In Notes or Master view the page is a notes or master page, which is not a
+    slide: use the slide with its number (a notes page's number is its slide's), else the first."""
     controller = doc.getCurrentController()
     page = controller.getCurrentPage() if controller else None
-    if page is not None and hasattr(page, "Number"):
-        return page
-    return _pages(doc).getByIndex(0)
+    pages = _pages(doc)
+    number = getattr(page, "Number", 0) if page is not None else 0
+    return pages.getByIndex(number - 1 if 1 <= number <= pages.getCount() else 0)
 
 
 def selection_text(doc):
@@ -694,26 +707,90 @@ def _snapshot(text):
             level = paragraph.getPropertyValue("NumberingLevel") or 0
         except Exception:
             level = 0
+        try:
+            level = (level, paragraph.getPropertyValue("ParaAdjust"))  # level and alignment
+        except Exception:
+            level = (level, None)
         portions = []
         inner = paragraph.createEnumeration()
         while inner.hasMoreElements():
-            portion = inner.nextElement()
-            props = {}
-            for name in _CHAR_PROPS:
-                try:
-                    props[name] = portion.getPropertyValue(name)
-                except Exception:
-                    pass
-            url = ""
-            if portion.TextPortionType == "TextField":
-                try:
-                    if _is_link(portion.TextField):
-                        url = portion.TextField.URL
-                except Exception:
-                    pass
-            portions.append((portion.getString(), props, url))
+            portions.append(_portion_data(inner.nextElement()))
         paragraphs.append((level, portions))
     return paragraphs
+
+
+def _portion_data(portion):
+    """(text, character properties, link address or "") of one portion of text."""
+    props = {}
+    for name in _CHAR_PROPS:
+        try:
+            props[name] = portion.getPropertyValue(name)
+        except Exception:
+            pass
+    url = ""
+    if portion.TextPortionType == "TextField":
+        try:
+            if _is_link(portion.TextField):
+                url = portion.TextField.URL
+        except Exception:
+            pass
+    return portion.getString(), props, url
+
+
+def _overlapping(text, index, offset, length):
+    """(portion, start, size) for each portion of paragraph `index` that overlaps the range, counting a field
+    as one step. (A cursor in an Impress text can't be enumerated, so the paragraph is.)"""
+    enum = text.createEnumeration()
+    for _ in range(index + 1):
+        paragraph = enum.nextElement()
+    inner, position = paragraph.createEnumeration(), 0
+    while inner.hasMoreElements() and position < offset + length:
+        portion = inner.nextElement()
+        size = 1 if portion.TextPortionType == "TextField" else outline.utf16_len(portion.getString())
+        if position + size > offset:
+            yield portion, position, size
+        position += size
+
+
+def _range_portions(text, index, offset, length):
+    """The portions inside a range, as (text, properties, link address, is a field)."""
+    found = []
+    for portion, start, size in _overlapping(text, index, offset, length):
+        string, props, url = _portion_data(portion)
+        field = portion.TextPortionType == "TextField"
+        if not field:
+            units = string.encode("utf-16-le", "surrogatepass")
+            low, high = max(offset, start) - start, min(offset + length, start + size) - start
+            string = units[2 * low:2 * high].decode("utf-16-le", "surrogatepass")
+        found.append((string, props, url, field))
+    return found
+
+
+def _write_portions(text, cursor, portions, doc=None):
+    """Insert saved portions at a collapsed cursor, with their formatting. A link comes back as a link when
+    the document is given."""
+    for string, props, url in (portion[:3] for portion in portions):
+        for name, value in props.items():
+            try:
+                cursor.setPropertyValue(name, value)
+            except Exception:
+                pass
+        if string == "\n":  # a soft line break inside a paragraph
+            text.insertControlCharacter(cursor, LINE_BREAK, False)
+            continue
+        text.insertString(cursor, string, False)
+        if url and doc is not None:
+            cursor.goLeft(outline.utf16_len(string), True)
+            made = doc.createInstance("com.sun.star.text.TextField.URL")
+            made.URL, made.Representation = url, string
+            text.insertTextContent(cursor, made, True)
+            cursor.collapseToEnd()
+
+
+def _field_in_range(text, index, offset, length):
+    """Whether a range holds a field (a link, a page number), and whether it is exactly one."""
+    portions = _range_portions(text, index, offset, length)
+    return any(p[3] for p in portions), len(portions) == 1 and portions[0][3]
 
 
 def _restore(text, paragraphs, doc=None):
@@ -723,26 +800,16 @@ def _restore(text, paragraphs, doc=None):
     for index, (_, portions) in enumerate(paragraphs):
         if index:
             text.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
-        for string, props, url in portions:
-            for name, value in props.items():
-                try:
-                    cursor.setPropertyValue(name, value)
-                except Exception:
-                    pass
-            text.insertString(cursor, string, False)
-            if url and doc is not None:
-                cursor.goLeft(outline.utf16_len(string), True)
-                made = doc.createInstance("com.sun.star.text.TextField.URL")
-                made.URL, made.Representation = url, string
-                text.insertTextContent(cursor, made, True)
-                cursor.collapseToEnd()
+        _write_portions(text, cursor, portions, doc)
     enum, index = text.createEnumeration(), 0
     while enum.hasMoreElements() and index < len(paragraphs):
         paragraph = enum.nextElement()
-        try:
-            paragraph.setPropertyValue("NumberingLevel", paragraphs[index][0])
-        except Exception:
-            pass
+        for name, value in zip(("NumberingLevel", "ParaAdjust"), paragraphs[index][0]):
+            if value is not None:
+                try:
+                    paragraph.setPropertyValue(name, value)
+                except Exception:
+                    pass
         index += 1
 
 
@@ -924,20 +991,29 @@ def replace_text(doc, slide, find, replace, replace_all=False):
                             "for several lines.")
     hits = _targets(doc, slide, find)
     _single(hits, find, replace_all)
-    # What each match said, and where it will sit once earlier matches have changed length, so
-    # Undo can put each piece back with a cursor and leave the rest of the text's formatting alone.
+    # A link or field in a match would be lost without a word (and Redo would corrupt the text), unless the
+    # match is that one field.
+    for hit in hits:
+        has_field, only_field = _field_in_range(hit[1], hit[2], hit[3], hit[4])
+        if has_field and not only_field:
+            raise DocumentError('"%s" includes a link or field, which replacing would remove. Replace the text '
+                                "beside it, or use add_link to make the link plain first." % short(find))
+    # What each match held (its text, formatting and links), and where it will sit once earlier matches have
+    # changed length, so Undo can put each piece back with a cursor and leave the rest alone.
     new_length = outline.utf16_len(replace)
-    old_texts, shifted, running = {}, {}, {}
+    old, shifted, running = {}, {}, {}
     for hit in sorted(hits, key=lambda h: (id(h[1]), h[2], h[3])):
         key = (id(hit[1]), hit[2])
-        old_texts[hit[:4]] = _cursor_for(hit[1], hit[2], hit[3], hit[4]).getString()
+        old[hit[:4]] = _range_portions(hit[1], hit[2], hit[3], hit[4])
         shifted[hit[:4]] = hit[3] + running.get(key, 0)
         running[key] = running.get(key, 0) + new_length - hit[4]
     _apply(hits, lambda cursor: cursor.setString(replace))
 
     def undo():
         for hit in _last_first(hits):
-            _cursor_for(hit[1], hit[2], shifted[hit[:4]], new_length).setString(old_texts[hit[:4]])
+            cursor = _cursor_for(hit[1], hit[2], shifted[hit[:4]], new_length)
+            cursor.setString("")
+            _write_portions(hit[1], cursor, old[hit[:4]], doc)
 
     def redo():
         _apply(hits, lambda cursor: cursor.setString(replace))
@@ -950,6 +1026,16 @@ def replace_text(doc, slide, find, replace, replace_all=False):
 
 
 _FORMAT_PROPS = ("CharWeight", "CharPosture", "CharUnderline")
+
+
+def _range_pieces(text, index, offset, length, values):
+    """The properties in `values` for each portion of a range, as (steps from the start of the range, steps
+    long, properties), so they can be put back piece by piece."""
+    pieces = []
+    for portion, start, size in _overlapping(text, index, offset, length):
+        low, high = max(offset, start), min(offset + length, start + size)
+        pieces.append((low - offset, high - low, _read(portion, tuple(values))))
+    return pieces
 
 
 def format_text(doc, slide, find, bold="keep", italic="keep", underline="keep"):
@@ -970,11 +1056,12 @@ def format_text(doc, slide, find, bold="keep", italic="keep", underline="keep"):
     if not changes:
         raise DocumentError('Nothing to change: bold, italic and underline were all "keep".')
     _, text, index, offset, length = hits[0]
-    before = _read(_cursor_for(text, index, offset, length), _FORMAT_PROPS)
+    before = _range_pieces(text, index, offset, length, values)
     _apply(hits, lambda cursor: _write(cursor, values, strict=True))
 
-    def undo():  # only the three properties this tool sets, on the same range
-        _write(_cursor_for(text, index, offset, length), before)
+    def undo():  # only the properties this tool set, piece by piece: the range may mix formatting
+        for start, size, saved in before:
+            _write(_cursor_for(text, index, offset + start, size), saved)
 
     def redo():
         _write(_cursor_for(text, index, offset, length), values)
@@ -1307,26 +1394,21 @@ def set_background(doc, slide, color, color2, angle):
                   lambda: [_write(b, values, strict=True) for b in backgrounds])
     else:
         page = _page(doc, slide)
-        old = page.Background
-        before = _read(old, _FILL) if old is not None else None
-        background = old if old is not None else doc.createInstance("com.sun.star.drawing.Background")
+        # page.Background hands back a copy each time, so one copy keeps the slide as it was (it may be
+        # none) and another is changed; Undo and Redo assign the saved ones back.
+        before = page.Background
+        background = page.Background
+        if background is None:
+            background = doc.createInstance("com.sun.star.drawing.Background")
         _write(background, values, strict=True)
         page.Background = background
-        after = []
+        after = page.Background
 
         def undo():
-            if not after:
-                after.append(_read(page.Background, _FILL))
-            if before is None:
-                page.Background = None
-            else:
-                _write(page.Background, before)
+            page.Background = before
 
         def redo():
-            if after:
-                if page.Background is None:
-                    page.Background = doc.createInstance("com.sun.star.drawing.Background")
-                _write(page.Background, after[0])
+            page.Background = after
 
         _record(doc, undo, redo)
     how = "a %s to %s gradient" % (color, color2) if color2 else color
@@ -1395,7 +1477,7 @@ _ALIGN = {"left": LEFT, "center": CENTER, "right": RIGHT}
 _VALIGN = {"top": TOP, "middle": MIDDLE, "bottom": BOTTOM}
 
 
-def _find_shape(page, name):
+def _find_shape(page, name, private=False):
     names = []
     for i in range(page.getCount()):
         shape = page.getByIndex(i)
@@ -1407,8 +1489,10 @@ def _find_shape(page, name):
         shape = _slot(page, (_TITLE,) if name == "title" else _BODY_TYPES)
         if shape is not None:
             return shape
+    if private:  # the person chose to send nothing from the deck, so its shape names aren't listed
+        raise DocumentError('There is no shape called "%s" there.' % name)
     raise DocumentError('There is no shape called "%s" there. %s' % (
-        name, "Shapes: " + ", ".join(names) if names else "It has no named shapes."))
+        name, "Shapes: " + ", ".join(names[:40]) if names else "It has no named shapes."))
 
 
 def _is_placeholder(shape):
@@ -1487,7 +1571,7 @@ def _build(doc, page, spec):
         if spec["layer"] == "back":
             shape.ZOrder = 0
     except BaseException:
-        page.remove(shape)  # a shape that could not be finished is not left on the slide
+        _discard(doc, page, shape)  # a shape that could not be finished is not left on the slide
         raise
     return shape
 
@@ -1552,10 +1636,10 @@ def _angle(shape):
 
 def edit_shape(doc, slide, name, x, y, width, height, fill, fill2, line_color, line_width,
                transparency, text_color, text_size, bold, align, valign="keep", font="", glow="",
-               glow_size=0, shadow="keep", rotation=-1, gradient_angle=0):
+               glow_size=0, shadow="keep", rotation=-1, gradient_angle=0, private=False):
     targets = []
     for page in _holders(doc, slide):
-        targets.append((page, _find_shape(page, name)))
+        targets.append((page, _find_shape(page, name, private)))
     values = _style_values(fill, fill2, line_color, line_width,
                            transparency, text_color, text_size, bold, align, valign, font, glow,
                            glow_size, shadow, gradient_angle)
@@ -1606,46 +1690,74 @@ def edit_shape(doc, slide, name, x, y, width, height, fill, fill2, line_color, l
                                        ", ".join(changes))
 
 
+def _effects_of(main, shape):
+    """(click index, step index, effect index, step, effect) for every effect on a shape, in play order."""
+    found = []
+    for ci, click in enumerate(_children(main) if main is not None else []):
+        for di, delay in enumerate(_children(click)):
+            for ei, effect in enumerate(_children(delay)):
+                if any(_target_shape(getattr(child, "Target", None)) == shape for child in _children(effect)):
+                    found.append((ci, di, ei, delay, effect))
+    return found
+
+
+def _strip_effects(page, shape):
+    """Take a shape's effects out of the slide's main sequence, and any click step left with no effect.
+    Returns (the effects as _effects_of lists them, the emptied click steps as (index, step))."""
+    main = _main_sequence(page)
+    removed = _effects_of(main, shape)
+    for _, _, _, delay, effect in removed:
+        delay.removeChild(effect)
+    emptied = []
+    for index, click in enumerate(_children(main) if main is not None else []):
+        if all(not _children(delay) for delay in _children(click)):
+            emptied.append((index, click))
+    for _, click in emptied:
+        _detach(page, None, click)
+    return removed, emptied
+
+
+def _insert_at(parent, child, index):
+    """Put child into parent at a position (at the end if the parent has fewer)."""
+    existing = _children(parent)
+    if index < len(existing):
+        parent.insertBefore(child, existing[index])
+    else:
+        parent.appendChild(child)
+
+
 def _drop_effects(doc, page, shape):
     """Detach the animation effects that target a shape about to be deleted, and record that, so Undo
-    puts them back. A click step left with no effect is detached too."""
-    main = _main_sequence(page)
-    removed = []  # (parent, child)
-    for click in _children(main) if main is not None else []:
-        for delay in _children(click):
-            for effect in _children(delay):
-                if any(_target_shape(getattr(child, "Target", None)) == shape for child in _children(effect)):
-                    removed.append((delay, effect))
+    puts them back. A click step left with no effect is detached too.
+
+    LibreOffice rebuilds the click groups when a slide's main sequence changes, so the nodes held from now
+    would be outside the slide's tree by the time of an Undo. What is kept is where each effect was (click,
+    step, place in the step); Undo and Redo look the main sequence up again."""
+    removed, emptied = _strip_effects(page, shape)
     if not removed:
         return
-    emptied = []
-    for delay, effect in removed:
-        delay.removeChild(effect)
-    for click in _children(main):
-        if all(not _children(delay) for delay in _children(click)):
-            _detach(page, None, click)
-            emptied.append(click)
+    emptied_at = dict(emptied)
 
-    # LibreOffice replaces a main sequence left empty with a new one, so the click groups go back into the
-    # slide's main sequence as it is then, not the one held here (found through the panel, 27 November 2026).
     def undo():
-        for delay, effect in removed:
-            delay.appendChild(effect)
-        for click in emptied:
-            _attach(page, None, click)
+        main = _ensure_main(page)
+        for index, click in emptied:  # the steps that were emptied go back first, refilled
+            for ci, di, ei, delay, effect in removed:
+                if ci == index:
+                    _insert_at(delay, effect, ei)
+            _insert_at(main, click, index)
+        for ci, di, ei, delay, effect in removed:
+            if ci not in emptied_at:
+                _insert_at(_children(_children(main)[ci])[di], effect, ei)
 
     def redo():
-        for delay, effect in removed:
-            delay.removeChild(effect)
-        for click in emptied:
-            _detach(page, None, click)
+        _strip_effects(page, shape)
 
     _record(doc, undo, redo)
 
 
-def delete_shape(doc, slide, name):
+def delete_shape(doc, slide, name, private=False):
     pages = _holders(doc, slide)
-    found = [(page, _find_shape(page, name)) for page in pages]
+    found = [(page, _find_shape(page, name, private)) for page in pages]
     for _, shape in found:
         if _is_placeholder(shape):
             raise DocumentError('"%s" is a placeholder, which can\'t be deleted. Use set_slide_text '
@@ -1706,7 +1818,7 @@ def insert_picture(doc, attached, slide, number, name, x, y, width, description=
             shape.setSize(size)
             shape.setPosition(position)
         except BaseException:
-            page.remove(shape)
+            _discard(doc, page, shape)
             for done_page, done in made:
                 done_page.remove(done)
             raise
@@ -1717,9 +1829,22 @@ def insert_picture(doc, attached, slide, number, name, x, y, width, description=
         design.number(round(height, 1)))
 
 
+def _discard(doc, page, shape):
+    """Take away a shape that could not be finished. LibreOffice would record the removal although it never
+    recorded the adding, so Undo would bring back a shape that was never properly there."""
+    manager = doc.getUndoManager()
+    manager.lock()
+    try:
+        page.remove(shape)
+    finally:
+        manager.unlock()
+
+
 def _check_rows(rows):
     if not rows or not rows[0] or any(len(row) != len(rows[0]) for row in rows):
         raise DocumentError("Give at least one row, and the same number of cells in every row.")
+    if any(not isinstance(cell, str) for row in rows for cell in row):
+        raise DocumentError('Every cell must be text; use "" for an empty one.')
     if len(rows) * len(rows[0]) > 400:
         raise DocumentError("That is too much for one slide (at most 400 cells). Split it over slides.")
 
@@ -1764,7 +1889,7 @@ def add_table(doc, slide, name, rows, x, y, width, height, header_fill="", heade
                     values["CharWeight"] = 150.0
                 _write(cell, values, strict=True)
     except BaseException:
-        page.remove(shape)
+        _discard(doc, page, shape)
         raise
     _added(doc, [(page, shape)])
     return 'Added table "%s" (%d rows, %d columns) to slide %d at %s, %s, size %s x %s' % (
@@ -1832,7 +1957,7 @@ def add_chart(doc, slide, name, kind, rows, x, y, width, height, title="", color
         chart.HasLegend = bool(legend)
         calc.style_chart(chart, kind, list(colors), x_axis_title, y_axis_title)
     except BaseException:
-        page.remove(shape)
+        _discard(doc, page, shape)
         raise
     _added(doc, [(page, shape)])
     return 'Added a %s chart "%s" of %d categor%s to slide %d at %s, %s, size %s x %s' % (
@@ -1871,7 +1996,8 @@ def add_link(doc, slide, text, url):
     hits = _targets(doc, slide, text)
     _single(hits, text, False)
     number, frame, index, offset, length = hits[0]
-    if length != 1 and length != outline.utf16_len(text):  # a field in the match is one cursor step, not its text
+    has_field, only_field = _field_in_range(frame, index, offset, length)
+    if has_field and not only_field:  # a field in the match is one cursor step, not its text
         raise DocumentError('"%s" includes a link or field. Link the plain text beside it, or make the link '
                             'plain first.' % short(text))
     field = _field_at(frame, index, offset) if length == 1 else None  # a field is one step for a cursor
@@ -1976,6 +2102,8 @@ def set_transition(doc, slide, effect, direction, speed, advance_after):
                             % (", ".join(TRANSITIONS), ", ".join(DIRECTIONS), ", ".join(_SPEEDS)))
     if advance_after < 0:
         raise DocumentError("advance_after must be 0 (advance on click) or a number of seconds.")
+    if 0 < advance_after < 1:
+        raise DocumentError("advance_after must be 0 (advance on click) or at least 1 second.")
     kind, sub, forward = _transition_values(effect, direction)
     pages = [_pages(doc).getByIndex(i) for i in range(_pages(doc).getCount())] if slide == 0 \
         else [_page(doc, slide)]
@@ -2122,12 +2250,12 @@ def _effect_node(shape, effect, direction, trigger, duration):
     return node
 
 
-def add_animation(doc, slide, shape_name, effect, direction, trigger, duration):
+def add_animation(doc, slide, shape_name, effect, direction, trigger, duration, private=False):
     if effect not in ANIMATIONS or direction not in DIRECTIONS or trigger not in _TRIGGERS:
         raise DocumentError("effect is one of %s, direction one of %s and trigger one of %s."
                             % (", ".join(ANIMATIONS), ", ".join(DIRECTIONS), ", ".join(_TRIGGERS)))
     page = _page(doc, slide)
-    shape = _find_shape(page, shape_name)
+    shape = _find_shape(page, shape_name, private)
     duration = duration if duration and duration > 0 else 0.5
     added = []  # (parent, child); parent None means the slide's main sequence
     main = _ensure_main(page)
@@ -2151,8 +2279,11 @@ def add_animation(doc, slide, shape_name, effect, direction, trigger, duration):
         added.append((groups[-1], delay))
 
     def undo():
-        for parent, child in reversed(added):
-            _detach(page, parent, child)
+        try:
+            for parent, child in reversed(added):
+                _detach(page, parent, child)
+        except Exception:  # noqa: BLE001 (LibreOffice rebuilt the groups: find the effect by its shape)
+            _strip_effects(page, shape)
 
     def redo():
         for parent, child in added:
@@ -2277,6 +2408,22 @@ def _fill_colours(obj):
     return colours
 
 
+UNKNOWN = "unknown"  # a background whose colours can't be known (a picture or hatching)
+
+
+def _background_colours(obj):
+    """_fill_colours for a background, or UNKNOWN when it is filled with a picture or hatching: reading that as
+    white made readable text look unreadable."""
+    colours = _fill_colours(obj)
+    if colours is None:
+        try:
+            if obj.getPropertyValue("FillStyle") in (BITMAP, HATCH):
+                return UNKNOWN
+        except Exception:
+            pass
+    return colours
+
+
 def _paint(shape):
     """What a filled shape lays over what is behind it, from the back: its glow, which LibreOffice
     draws under the whole shape and shows through a translucent fill, then the fill. A list of
@@ -2342,8 +2489,12 @@ def _page_items(page, master, private=False):
             continue
         fill = None if kind.endswith("LineShape") else _fill_colours(shape)
         paint = None if kind.endswith("LineShape") else _paint(shape)
+        try:
+            unknown_fill = not kind.endswith("LineShape") and shape.getPropertyValue("FillStyle") in (BITMAP, HATCH)
+        except Exception:
+            unknown_fill = False
         items.append({"shape": shape, "kind": kind, "text": text, "box": box, "bound": bound, "fill": fill,
-                      "paint": paint,
+                      "paint": paint, "unknown": unknown_fill,
                       "label": _label(shape, text, private) if text else "",
                       "text_only": bool(text) and (_is_placeholder(shape) or kind.endswith("TextShape")
                                                    or fill is None)})
@@ -2354,11 +2505,13 @@ def _behind_text(background, below, centre, own_paint):
     """The colours that can show behind text whose centre is `centre`: the slide, then each fill under the
     centre from the back, then the text's own fill. An opaque fill covers what is under it; a translucent
     one blends. None when a picture, table or chart is behind it, because its pixels aren't known."""
+    if background == UNKNOWN:
+        return None
     behind = background or [0xFFFFFF]
     layers = []
     for other in below:
         if other["box"][0] <= centre[0] <= other["box"][2] and other["box"][1] <= centre[1] <= other["box"][3]:
-            if other.get("solid"):
+            if other.get("solid") or other.get("unknown"):
                 return None
             layers += other["paint"] or []
     for colours, transparency in layers + (own_paint or []):
@@ -2411,7 +2564,7 @@ def _page_problems(where, page, master, background, under=(), private=False):
             colour = item["shape"].getPropertyValue("CharColor")
         except Exception:
             colour = None
-        if colour is None or colour < 0:
+        if colour is None or colour < 0 or item.get("unknown"):
             continue  # automatic colour adapts to the background by itself
         centre = ((item["box"][0] + item["box"][2]) // 2, (item["box"][1] + item["box"][3]) // 2)
         behind = _behind_text(background, list(under) + items[:index], centre, item["paint"])
@@ -2434,10 +2587,10 @@ def layout_problems(doc, private=False):
     pages = _pages(doc)
     for index in range(pages.getCount()):
         page = pages.getByIndex(index)
-        background = _fill_colours(page.Background) if page.Background is not None else None
+        background = _background_colours(page.Background) if page.Background is not None else None
         if background is None:
             try:
-                background = _fill_colours(page.MasterPage.Background)
+                background = _background_colours(page.MasterPage.Background)
             except Exception:
                 background = None
         try:
@@ -2446,7 +2599,7 @@ def layout_problems(doc, private=False):
             under = ()
         found += _page_problems("Slide %d" % (index + 1), page, False, background, under, private)
     for master in _masters(doc):
-        found += _page_problems("The master slide", master, True, _fill_colours(master.Background), (), private)
+        found += _page_problems("The master slide", master, True, _background_colours(master.Background), (), private)
     unique, seen = [], set()
     for key, text in found:
         if key not in seen:
@@ -2497,15 +2650,15 @@ def run_tool(doc, name, arguments, attached=(), private=False):
                           a.get("transparency", -1), a.get("text_color", ""), a.get("text_size", 0),
                           a.get("bold", "keep"), a.get("align", "keep"), a.get("valign", "keep"),
                           a.get("font", ""), a.get("glow", ""), a.get("glow_size", 0),
-                          a.get("shadow", "keep"), a.get("rotation", -1), a.get("gradient_angle", 0))
+                          a.get("shadow", "keep"), a.get("rotation", -1), a.get("gradient_angle", 0), private)
     if name == "delete_shape":
-        return delete_shape(doc, a["slide"], a["name"])
+        return delete_shape(doc, a["slide"], a["name"], private)
     if name == "set_transition":
         return set_transition(doc, a["slide"], a["effect"], a.get("direction", "left"),
                               a.get("speed", "medium"), a.get("advance_after", 0))
     if name == "add_animation":
         return add_animation(doc, a["slide"], a["shape"], a["effect"], a.get("direction", "left"),
-                             a.get("trigger", "on_click"), a.get("duration", 0))
+                             a.get("trigger", "on_click"), a.get("duration", 0), private)
     if name == "clear_animations":
         return clear_animations(doc, a["slide"])
     if name == "insert_picture":

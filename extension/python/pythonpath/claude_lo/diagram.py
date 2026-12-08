@@ -39,6 +39,24 @@ def _walk(root):
         stack.extend((child, depth + 1) for child in element)
 
 
+MAX_MARKER_ELEMENTS = 10
+_MARKER_ATTRIBUTES = ("marker", "marker-start", "marker-mid", "marker-end")
+
+
+def _check_markers(root):
+    """A marker is drawn at every point of a line. One that uses markers itself multiplies the work at each
+    level, so a marker may not use another, and it stays small."""
+    for marker in root.iter(_SVG + "marker"):
+        inside = list(marker.iter())[1:]
+        if len(inside) > MAX_MARKER_ELEMENTS:
+            raise ValueError("A <marker> may hold at most %d elements. Draw a simple arrowhead."
+                             % MAX_MARKER_ELEMENTS)
+        for element in inside:
+            if (any(key in element.attrib for key in _MARKER_ATTRIBUTES)
+                    or "marker" in element.get("style", "").lower()):
+                raise ValueError("A <marker> can't use markers itself.")
+
+
 def check(svg):
     """Return (width, height) of the drawing, in its own units, or raise ValueError saying what isn't
     allowed."""
@@ -70,6 +88,7 @@ def check(svg):
                 raise ValueError("A link inside the SVG may only point inside it (#id).")
             if _URL.search(value) or _BAD_VALUE.search(value):
                 raise ValueError("A value that loads something from outside the drawing isn't allowed (%s)." % local)
+    _check_markers(root)
     box = root.get("viewBox")
     if box:
         parts = re.split(r"[\s,]+", box.strip())
