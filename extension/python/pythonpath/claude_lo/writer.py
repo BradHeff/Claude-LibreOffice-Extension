@@ -391,7 +391,8 @@ TOOLS = [
           "See one page of the document as it is laid out now, as a picture. Use it after designing or "
           "restyling to check the result, then fix what looks wrong. Tracked insertions show underlined in the "
           "reviewer's colour until they are accepted.",
-          {"page": {"type": "integer", "description": "The page number, from 1."}}),
+          {"page": {"type": "integer", "description": "The page number, from 1."}},
+          required=["page"]),  # not strict: the API allows only so many strict tools per request
     _tool("delete_picture",
           "Delete a picture or diagram by its name (see the Pictures line), with its paragraph when nothing else "
           "is in it.",
@@ -572,6 +573,16 @@ def _links_line(doc):
     return "[Links: %s]" % "; ".join('"%s" -> %s' % (_short(text, 40), url) for text, url, _ in found)
 
 
+def _range_text(doc, cursor):
+    """The text of a cursor that covers one paragraph, without tracked deletions."""
+    try:
+        if doc.getRedlines().getCount():
+            return _live_text(doc, cursor.createEnumeration().nextElement())
+    except Exception:
+        pass
+    return cursor.getString()
+
+
 def _picture_lines(doc):
     """Each picture and diagram, with its size and the paragraph it is in or follows."""
     lines = []
@@ -585,12 +596,12 @@ def _picture_lines(doc):
             cursor = anchor.getText().createTextCursorByRange(anchor)
             cursor.gotoStartOfParagraph(False)
             cursor.gotoEndOfParagraph(True)
-            own = cursor.getString().replace("\ufffc", "").strip()
+            own = _range_text(doc, cursor).replace("\ufffc", "").strip()
             if own:
                 where = ' in "%s"' % _short(own, 40)
             elif cursor.gotoPreviousParagraph(False):
                 cursor.gotoEndOfParagraph(True)
-                before = cursor.getString().replace("\ufffc", "").strip()
+                before = _range_text(doc, cursor).replace("\ufffc", "").strip()
                 where = ' after "%s"' % _short(before, 40) if before else ""
         except Exception:
             pass
