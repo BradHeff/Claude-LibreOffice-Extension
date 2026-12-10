@@ -64,7 +64,7 @@ Writer has two extra buttons, Insert at cursor and Replace selection, which plac
 
 ### Writer
 
-Claude can replace text, insert paragraphs and tables, delete paragraphs, add and delete table rows, and add comments. It can also style: character formatting (font, size, colour, highlight), character spacing and capitals, paragraph formatting (style, alignment, spacing, indent, background, padding, and borders such as a box, an accent bar beside a callout or a rule under a heading), whole-document changes to a paragraph style such as Heading 1 or Body Text, and table styling (header colours, banded rows, borders). It makes real bulleted and numbered lists (a new numbered list starts at 1), page breaks, a header and footer with page numbers ("Page 3 of 5"), landscape pages, text columns and page margins, and a table of contents built from the headings. Tables repeat their header row on each page.
+Claude can replace text, insert paragraphs and tables, delete paragraphs, add and delete table rows, and add comments. It can also style: character formatting (font, size, colour, highlight), character spacing and capitals, paragraph formatting (style, alignment, spacing, indent, background, padding, and borders such as a box, an accent bar beside a callout or a rule under a heading), whole-document changes to a paragraph style such as Heading 1 or Body Text, and table styling (header colours, banded rows, borders). It makes real bulleted and numbered lists (a new numbered list starts at 1), page breaks, a header and footer with page numbers ("Page 3 of 5"), landscape pages, text columns and page margins, a cover page without the header and footer, and a table of contents built from the headings. Tables repeat their header row on each page.
 
 The document view starts with a line listing the styles in use, and marks each heading, list item and page break, so Claude can match the look you already have. In an empty document Claude writes straight into it, then styles what it wrote.
 
@@ -132,7 +132,7 @@ The default model is Claude Opus 5.5. Settings also offers Sonnet 5.5, Haiku 5.5
 - With tracked changes on, Claude reads the document without the deleted text, but tables, headers and text boxes still include it.
 - A formula can't be checked for what its cells contain: one that already exists in a sheet, or a hidden column reached through a formula, can still be read by a pivot table or a cell reference. Be careful with spreadsheets from people you don't trust.
 - Two windows on one Calc document: a message sent from the second window clears the first window's queued pictures.
-- Not supported: Writer page margins; pictures from the web (only files you add); charts in Impress that read from a spreadsheet.
+- Not supported: pictures from the web (only files you add); charts in Impress that read from a spreadsheet.
 - Charts come back named "Object 1" after an undo followed by a redo. They still work.
 - The ### check measures numbers with your screen's fonts, so it can make a column slightly wider than strictly needed. It only looks at sheets Claude wrote to or formatted in that turn.
 - Because Claude cannot see the result, check styling and layout yourself.

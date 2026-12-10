@@ -1478,8 +1478,8 @@ def _set_page_layout(doc, name, orientation, columns, margins_cm):
         changes.append("%d column%s" % (columns, "" if columns == 1 else "s"))
     if margins_cm:
         margin = int(round(margins_cm * 1000))
-        _dispatch(doc, ".uno:PageLRMargin", ("PageLRMargin.Left", margin), ("PageLRMargin.Right", margin))
-        _dispatch(doc, ".uno:PageULMargin", ("PageULMargin.Upper", margin), ("PageULMargin.Lower", margin))
+        _dispatch(doc, ".uno:PageLRMargin", ("Page.Left", margin), ("Page.Right", margin))
+        _dispatch(doc, ".uno:PageULMargin", ("Page.Upper", margin), ("Page.Lower", margin))
         if abs(style.LeftMargin - margin) > 20 or abs(style.TopMargin - margin) > 20:
             raise DocumentError("LibreOffice didn't change the margins.")
         changes.append("%s cm margins" % design.number(margins_cm))
