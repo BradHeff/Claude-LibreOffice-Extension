@@ -10,6 +10,23 @@ Current version: 0.13.0. It is early software that has had one person using it, 
 
 ## Screenshots
 
+### Writer
+
+New in 0.13.0: Claude designed this four-page report template from a blank document in one request, then checked each page and fixed what looked off.
+
+![A four-page AI report template in Writer: a dark cover with circuit artwork, headings with cyan rules and violet bars, a key insight callout, a pipeline diagram, a code box and a specs table, with Claude's summary in the sidebar panel](screenshots/writer-1.png)
+
+The prompt used:
+
+```
+Design a polished, futuristic tech/AI report template I can reuse.
+- Page 1 is a cover page with no header or footer: full-page dark artwork behind it (navy to violet, circuit lines, glowing nodes), a small spaced-capitals label, a large title, a subtitle, and an author/date/version line.
+- From page 2: 2 cm margins, a header and footer with thin rules and "Page X of Y".
+- Set up the styles so new text matches: Title, Subtitle, Heading 1 with a cyan rule underneath, Heading 2 with a violet accent bar, Body Text that is easy to read.
+- Include example sections with placeholder text, a bullet list, a numbered list, a tinted "Key insight" callout box, a dark code box with three lines of code, a styled specs table, and an AI pipeline diagram in the same palette.
+Check each page when you're done and fix anything that looks off.
+```
+
 ### Impress
 
 Claude building a six-slide deck from one request. The panel lists each edit as Claude makes it.
