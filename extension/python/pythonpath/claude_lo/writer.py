@@ -4,8 +4,11 @@ The panel groups writes into one undo step with begin_undo / end_undo, so a
 single Edit > Undo removes everything Claude did in a turn.
 """
 
+import base64
 import datetime
+import os
 import re
+import tempfile
 
 import uno  # noqa: F401  (sets up the com.sun.star imports)
 from com.sun.star.awt.FontSlant import ITALIC as SLANT_ITALIC, NONE as SLANT_NONE
@@ -111,28 +114,69 @@ new text without saying where it goes, put exactly that text inside \
 <document_text> tags, with paragraphs separated by single newlines and no \
 commentary inside the tags, so they can place it with those buttons.
 
-When the person asks for a document that looks designed (a newsletter, a report, \
-a letter template), style it as well as write it. First set the look of the \
-whole document with set_style for each paragraph style you will use (Title, \
-Heading 1, Heading 2, Body Text), picking one small palette and one or two \
-fonts. Then apply paragraph styles to the text with format_paragraph, add \
-spacing, backgrounds or emphasis where it helps, and style tables with \
-format_table. Use format_text for individual words. Make lists with the list \
-option of insert_paragraph or format_paragraph, never with typed bullet \
-characters. Where they suit the document, add a header or footer with page \
-numbers (set_header_footer), a table of contents for a long report \
-(insert_contents, once the headings are written), landscape pages or columns \
-(set_page_layout), and page breaks before major sections (page_break_before). \
-The "[Styles in use: ...]" line of the document view shows the current look. \
-A [Pictures attached: ...] line in the person's message lists pictures they \
-added with the panel's Add picture button; place one with insert_picture. When a \
-picture of a process, timeline, cycle or structure would explain better than \
-words, draw it with insert_diagram: a plain SVG with a viewBox, using shapes, \
-lines, paths and text in a common font such as Liberation Sans, with text no \
-smaller than 14 units in a 600-unit-wide drawing and the document's palette. \
-Use add_link for web and email links. \
-You cannot see the page, so keep to a few clear choices. Change the look only \
-when asked.
+When the person asks for a document that looks designed (a template, a report, \
+a newsletter, a letter, a flyer), design it properly. Coloured text on a plain \
+white page is not a design: a designed document has a clear structure of bands, \
+bars, boxes, rules and artwork, generous white space and a consistent palette. \
+Work in this order, without stopping to ask between steps:
+
+1. Plan the look first. Pick a palette of three to five colours: a dark base, one or \
+two vivid accents, a pale tint for boxes and table bands, and a near-black or slate \
+for body text. Pick a heading font and a body font from the [Fonts installed: ...] \
+line, and a monospaced one for code or labels in a technical look. Keep body text \
+dark on white or near-white, as it is easiest to read; put light text only on \
+dark fills and dark text only on light ones.
+2. Set the page with set_page_layout: margins (1.8 to 2.5 cm, less for a flyer) and \
+two columns where the content suits it.
+3. Set the paragraph styles with set_style, so text added later matches: Title, \
+Subtitle, Heading 1, Heading 2, Heading 3, Body Text, Header and Footer. Give \
+headings clear steps in size (for example 30, 18, 14 and 11 pt), more space above \
+(18 to 28 pt) than below (6 to 10 pt), and a device that marks them: a coloured \
+rule underneath (border_sides bottom), an accent bar beside them (border_sides \
+left) or a filled bar (background with padding_pt). Small labels look good in \
+capitals with letter spacing. Body text is 10 to 11.5 pt with 115 to 135% line \
+spacing and 6 to 10 pt after.
+4. Write the content, then give each paragraph its style with format_paragraph. \
+Never type spaces, bullet characters or symbols to fake layout: use padding_pt, \
+indent_cm, the list option and borders.
+5. Add the pieces that make it look designed: a cover or title block (a full-bleed \
+SVG banner with insert_diagram placement page_top, or SVG artwork with placement \
+page_background behind a cover page, followed by a page break), callout boxes (a \
+pale tint background, a left accent border and padding), a code or data box (a \
+dark background, light monospaced text and padding), tables styled with \
+format_table, diagrams in the palette, and a header and footer (set_header_footer) \
+with a rule between them and the text (border_sides bottom on Header, top on \
+Footer) and page numbers.
+6. Check the result: call look_at_page for the first page and each page with new \
+design, and fix what looks wrong (crowded or cramped text, text touching an edge, \
+weak contrast, uneven spacing, artwork that doesn't fit). One round of fixes is \
+usually enough.
+
+Every paragraph with a background needs padding_pt (4 to 12). With padding the \
+colour stays around the text and its padding; without it, the colour also fills \
+the space above and below, and text touches the edge of the colour. Paragraphs \
+next to each other with the same background and border join into one box, which \
+suits a code block of several lines. Space between a coloured bar and what \
+follows goes in the next paragraph's space_before_pt.
+
+There is no setting for a page background colour. For a dark cover page, place \
+SVG artwork with placement page_background on that page (its viewBox the page's \
+shape, for example 0 0 210 297 for A4 portrait), use light text on it, and start \
+the next section on a new page. For a banner, use placement page_top with a wide \
+viewBox (for example 0 0 1200 360). Draw artwork with shapes in the palette: \
+gradients, grids, lines, nodes and glows, with few words, each in large type. \
+Diagrams that explain something go inline: a plain SVG with a viewBox, using \
+shapes, lines, paths and text in an installed font, with text no smaller than 14 \
+units in a 600-unit-wide drawing.
+
+Make lists with the list option of insert_paragraph or format_paragraph. Where \
+they suit the document, add a table of contents for a long report \
+(insert_contents, once the headings are written) and page breaks before major \
+sections (page_break_before). The "[Styles in use: ...]" line of the document \
+view shows the current look. A [Pictures attached: ...] line in the person's \
+message lists pictures they added with the panel's Add picture button; place one \
+with insert_picture, which takes the same placements as insert_diagram. Use \
+add_link for web and email links. Change the look only when asked.
 
 Match the document's language, spelling conventions and tone unless asked \
 otherwise.
@@ -140,9 +184,36 @@ otherwise.
 
 
 
+# Added to the prompt when the person's setting records Claude's edits as tracked changes.
+TRACKING_NOTE = """
+
+This person's setting records your edits as tracked changes. Until they accept \
+them, LibreOffice shows inserted text underlined in the reviewer's colour (often \
+gold or yellow) with a bar in the margin, so the colours you set don't show yet. \
+When you style or design, tell them in one short sentence that the changes are \
+tracked and that Edit > Track Changes > Accept All shows the real look. A turn \
+that starts on an empty document isn't tracked.
+"""
 
 _LIST_KINDS = ("same", "bullet", "numbered", "none")
 _LIST_STYLES = {"bullet": "List 1", "numbered": "Numbering 123"}  # LibreOffice's "Bullet •" and "Numbering 123"
+
+_BOX = {
+    "padding_pt": {"type": "number", "description": (
+        "Space in points between the text and the edge of its background or border, on every side. "
+        "Give a paragraph with a background some padding (4 to 12) so its text doesn't touch the edge.")},
+    "border_color": {"type": "string", "description": (
+        "A hex colour for a border line, or \"none\" to remove every border.")},
+    "border_sides": {"type": "string", "enum": ["all", "left", "bottom", "top", "top_bottom"], "description": (
+        "Where the border goes: all for a box, left for an accent bar beside a callout, bottom for a rule "
+        "under a heading. Default all.")},
+    "border_width_pt": {"type": "number", "description": "The border's thickness in points. Default 1."},
+}
+_LETTERS = {
+    "letter_spacing_pt": {"type": "number", "description": (
+        "Extra space between letters in points, -2 to 10. 1 to 3 suits small labels in capitals and wide headings.")},
+    "all_caps": _ON_OFF,
+}
 
 _ANCHOR = {"type": "string", "description": (
     "Exact text from the document that appears once, within a single paragraph or table cell.")}
@@ -190,7 +261,7 @@ TOOLS = [
            "font_size": {"type": "number", "description": "Size in points."},
            "text_color": {"type": "string", "description": "A hex colour such as #1F3864."},
            "highlight": {"type": "string", "description": (
-               "A hex colour for a highlighter effect, or \"none\" to remove it.")}},
+               "A hex colour for a highlighter effect, or \"none\" to remove it.")}, **_LETTERS},
           required=["find"]),
     _tool("format_paragraph",
           "Change the paragraph that contains the anchor text: its paragraph style, list, "
@@ -209,12 +280,12 @@ TOOLS = [
                "Line spacing: 100 is single, 150 is one and a half.")},
            "indent_cm": {"type": "number", "description": "Indent from the left margin, in cm."},
            "background": {"type": "string", "description": (
-               "A hex colour for the paragraph's background, or \"none\" to remove it.")}},
+               "A hex colour for the paragraph's background, or \"none\" to remove it.")}, **_BOX},
           required=["anchor"]),
     _tool("set_style",
           "Change a paragraph style for the whole document, so every paragraph that uses it "
           "changes together. Use it to set the look: fonts, sizes and colours of headings and "
-          "body text. Only the options you give change.",
+          "body text, and the bars, boxes and rules around them. Only the options you give change.",
           {"style": {"type": "string", "description": (
               "The paragraph style's name, such as \"Title\", \"Heading 1\", \"Heading 2\", "
               "\"Body Text\", \"Header\", \"Footer\" or \"Default Paragraph Style\".")},
@@ -227,7 +298,7 @@ TOOLS = [
            "space_after_pt": {"type": "number", "description": "Space below, in points."},
            "line_spacing_percent": {"type": "number", "description": "100 is single."},
            "background": {"type": "string", "description": (
-               "A hex colour for the paragraph's background, or \"none\".")}},
+               "A hex colour for the paragraph's background, or \"none\".")}, **dict(_BOX, **_LETTERS)},
           required=["style"]),
     _tool("format_table",
           "Style the table that contains the anchor text: header row colours, banded rows and "
@@ -263,9 +334,12 @@ TOOLS = [
                "\"Page {page} of {pages}\". Empty string: empty it (only the person can turn it off).")},
            "alignment": {"type": "string", "enum": ["left", "center", "right"]}}),
     _tool("set_page_layout",
-          "Set the page orientation and the number of text columns.",
+          "Set the page orientation, the number of text columns and the page margins.",
           {"orientation": {"type": "string", "enum": ["keep", "portrait", "landscape"]},
-           "columns": {"type": "integer", "description": "1, 2 or 3 text columns. 0: keep as it is."}}),
+           "columns": {"type": "integer", "description": "1, 2 or 3 text columns. 0: keep as it is."},
+           "margins_cm": {"type": "number", "description": (
+               "The margin on every side of the page, in cm, 0.5 to 5. 0 or left out: keep the margins.")}},
+          required=["orientation", "columns"]),
     _tool("insert_contents",
           "Insert a table of contents built from the headings, or bring the existing one up to date. "
           "Add it after the headings are written.",
@@ -286,11 +360,18 @@ TOOLS = [
            "anchor": _INSERT_ANCHOR, "position": _POSITION,
            "width_cm": {"type": "number", "description": "Its width in cm. 0: its own size, at most the text width."},
            "alignment": {"type": "string", "enum": ["left", "center", "right"]},
-           "description": {"type": "string", "description": "A short description for screen readers."}},
+           "description": {"type": "string", "description": "A short description for screen readers."},
+           "placement": {"type": "string", "enum": ["inline", "page_top", "page_background"], "description": (
+               "inline (the default): in its own paragraph, in the flow of the text. page_top: a full-bleed band "
+               "across the top edge of the page the anchor paragraph is on, edge to edge, with the text pushed below "
+               "it; anchor it to the first paragraph on that page. page_background: fills the whole page, edge to "
+               "edge, behind the text, as for a dark cover page; anchor it to a paragraph on that page. position, "
+               "width_cm and alignment don't apply to these two.")},},
           required=["picture", "anchor", "position", "width_cm"]),
     _tool("insert_diagram",
-          "Draw a simple diagram (labelled boxes, steps, a timeline, a cycle, a chart of a structure) as SVG and "
-          "place it in its own paragraph.",
+          "Draw a diagram (labelled boxes, steps, a timeline, a cycle, a chart of a structure) or decorative "
+          "artwork (a banner, a cover background, a divider) as SVG, and place it in its own paragraph, as a "
+          "band across the top of a page, or behind a whole page.",
           {"svg": {"type": "string", "description": (
               "A complete <svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"...\"> drawing using rect, circle, "
               "ellipse, line, polyline, polygon, path, text, tspan, g, gradients and markers. No images, scripts, "
@@ -298,8 +379,19 @@ TOOLS = [
            "anchor": _INSERT_ANCHOR, "position": _POSITION,
            "width_cm": {"type": "number", "description": "Its width in cm. 0: the text width."},
            "alignment": {"type": "string", "enum": ["left", "center", "right"]},
-           "description": {"type": "string", "description": "What the diagram shows, for screen readers."}},
+           "description": {"type": "string", "description": "What the diagram shows, for screen readers."},
+           "placement": {"type": "string", "enum": ["inline", "page_top", "page_background"], "description": (
+               "inline (the default): in its own paragraph, in the flow of the text. page_top: a full-bleed band "
+               "across the top edge of the page the anchor paragraph is on, edge to edge, with the text pushed below "
+               "it; anchor it to the first paragraph on that page. page_background: fills the whole page, edge to "
+               "edge, behind the text, as for a dark cover page; anchor it to a paragraph on that page. position, "
+               "width_cm and alignment don't apply to these two.")},},
           required=["svg", "anchor", "position", "width_cm", "description"]),
+    _tool("look_at_page",
+          "See one page of the document as it is laid out now, as a picture. Use it after designing or "
+          "restyling to check the result, then fix what looks wrong. Tracked insertions show underlined in the "
+          "reviewer's colour until they are accepted.",
+          {"page": {"type": "integer", "description": "The page number, from 1."}}),
     _tool("delete_picture",
           "Delete a picture or diagram by its name (see the Pictures line), with its paragraph when nothing else "
           "is in it.",
@@ -397,6 +489,9 @@ def whole_text(doc):
     look = _styles_line(doc)
     if look:
         lines.append(look)
+    fonts = _fonts_line(doc)
+    if fonts:
+        lines.append(fonts)
     footers = []
     styles = doc.getStyleFamilies().getByName("PageStyles")
     for i in range(styles.getCount()):
@@ -581,11 +676,22 @@ def replace_text(doc, find, replace, replace_all=False):
         raise DocumentError('"%s" was not found in the document.' % _short(find))
     if not replace_all:
         _find_one(doc, find, prefer_body=False)  # replaceAll changes every match, so it must be one
-    search = doc.createReplaceDescriptor()
-    search.SearchString = find
-    search.ReplaceString = replace
-    search.SearchCaseSensitive = True
-    done = doc.replaceAll(search)  # protected text is skipped, so this can be fewer than the matches
+    if doc.RecordChanges:
+        # While changes are recorded, replaceAll gives the new text the paragraph style's font, size and
+        # weight as direct formatting, so a later change to the style (Heading 1) passes it by.
+        done = 0
+        for hit in (_find(doc, find) if replace_all else [_find_one(doc, find, prefer_body=False)]):
+            try:
+                hit.setString(replace)
+                done += 1
+            except Exception:  # protected text
+                pass
+    else:
+        search = doc.createReplaceDescriptor()
+        search.SearchString = find
+        search.ReplaceString = replace
+        search.SearchCaseSensitive = True
+        done = doc.replaceAll(search)  # protected text is skipped, so this can be fewer than the matches
     if not done:
         raise DocumentError('"%s" is in a protected part of the document, so it wasn\'t changed.' % _short(find))
     extra = ""
@@ -903,11 +1009,74 @@ def _paragraph_changes(target, alignment, space_before, space_after, line_spacin
     return changes
 
 
+_SIDES = {"all": ("Top", "Bottom", "Left", "Right"), "left": ("Left",), "bottom": ("Bottom",), "top": ("Top",),
+          "top_bottom": ("Top", "Bottom")}
+
+
+def _check_box(padding=None, border_color="", border_sides="", border_width=None):
+    if padding is not None and not 0 <= padding <= 60:
+        raise DocumentError("padding_pt is between 0 and 60.")
+    if border_color and border_color != "none":
+        _color(border_color)
+    if border_sides and border_sides not in _SIDES:
+        raise DocumentError("border_sides is one of %s." % ", ".join(_SIDES))
+    if border_width is not None and not 0.25 <= border_width <= 12:
+        raise DocumentError("border_width_pt is between 0.25 and 12.")
+    if (border_sides or border_width is not None) and not border_color:
+        raise DocumentError("Give border_color with border_sides or border_width_pt.")
+
+
+def _box_changes(target, padding=None, border_color="", border_sides="", border_width=None):
+    """Borders and padding of a paragraph or paragraph style. Padding works without a border: it keeps a
+    background to the text and its padding, where without it the colour fills the spacing as well."""
+    changes = []
+    if border_color:
+        empty = uno.createUnoStruct("com.sun.star.table.BorderLine2")
+        if border_color == "none":
+            for side in _SIDES["all"]:
+                setattr(target, side + "Border", empty)
+            changes.append("no border")
+        else:
+            width = border_width if border_width is not None else 1.0
+            line = uno.createUnoStruct("com.sun.star.table.BorderLine2")
+            line.Color = _color(border_color)
+            line.LineWidth = line.OuterLineWidth = max(int(round(width * 35.278)), 9)
+            sides = _SIDES[border_sides or "all"]
+            for side in _SIDES["all"]:
+                setattr(target, side + "Border", line if side in sides else empty)
+            changes.append("%s border %s, %s pt" % ((border_sides or "all").replace("_", " and "),
+                                                  design.color_hex(line.Color), design.number(width)))
+    if padding is not None:
+        distance = _points(padding, "padding_pt")
+        for side in _SIDES["all"]:
+            setattr(target, side + "BorderDistance", distance)
+        changes.append("padding %s pt" % design.number(padding))
+    return changes
+
+
+def _check_letters(letter_spacing=None):
+    if letter_spacing is not None and not -2 <= letter_spacing <= 10:
+        raise DocumentError("letter_spacing_pt is between -2 and 10.")
+
+
+def _letter_changes(target, letter_spacing=None, all_caps="keep"):
+    changes = []
+    if letter_spacing is not None:
+        target.CharKerning = int(round(letter_spacing * 35.278))
+        changes.append("letter spacing %s pt" % design.number(letter_spacing))
+    if all_caps not in ("keep", None, ""):
+        target.CharCaseMap = 1 if all_caps == "on" else 0  # com.sun.star.style.CaseMap UPPERCASE / NONE
+        changes.append("capitals " + all_caps)
+    return changes
+
+
 def format_text(doc, find, bold="keep", italic="keep", underline="keep", font_name="", font_size=0,
-                text_color="", highlight=""):
+                text_color="", highlight="", letter_spacing_pt=None, all_caps="keep"):
     _check_options(font_size, text_color, highlight)
+    _check_letters(letter_spacing_pt)
     found = _find_one(doc, find)
     changes = _character_changes(found, bold, italic, underline, font_name, font_size, text_color)
+    changes += _letter_changes(found, letter_spacing_pt, all_caps)
     if highlight == "none":
         found.CharBackTransparent = True
         changes.append("no highlight")
@@ -962,8 +1131,10 @@ def _display_name(doc, name, cache=None):
 
 def format_paragraph(doc, anchor, style="", alignment="keep", space_before_pt=None, space_after_pt=None,
                      line_spacing_percent=0, indent_cm=None, background="", list_kind="keep",
-                     page_break_before="keep", private=False):
+                     page_break_before="keep", private=False, padding_pt=None, border_color="",
+                     border_sides="", border_width_pt=None):
     _check_options(0, "", "", background, space_before_pt, space_after_pt, line_spacing_percent, indent_cm)
+    _check_box(padding_pt, border_color, border_sides, border_width_pt)
     if list_kind != "keep" and list_kind not in _LIST_STYLES and list_kind != "none":
         raise DocumentError("list is one of keep, bullet, numbered, none.")
     style_name = _style_named(doc, style, private)[0] if style else None
@@ -984,8 +1155,10 @@ def format_paragraph(doc, anchor, style="", alignment="keep", space_before_pt=No
         changes.append("starts a new page" if page_break_before == "on" else "no page break")
     changes += _paragraph_changes(cursor, alignment, space_before_pt, space_after_pt,
                                   line_spacing_percent, indent_cm, "")
-    if background:
-        changes += _set_background(found.createEnumeration().nextElement(), background)
+    if background or border_color or padding_pt is not None:
+        paragraph = found.createEnumeration().nextElement()
+        changes += _set_background(paragraph, background)
+        changes += _box_changes(paragraph, padding_pt, border_color, border_sides, border_width_pt)
     if not changes:
         raise DocumentError("Nothing to change: give a style or at least one other option.")
     return 'Formatted the paragraph "%s": %s' % (_short(anchor), ", ".join(changes))
@@ -993,13 +1166,18 @@ def format_paragraph(doc, anchor, style="", alignment="keep", space_before_pt=No
 
 def set_style(doc, style, bold="keep", italic="keep", font_name="", font_size=0, text_color="",
               alignment="keep", space_before_pt=None, space_after_pt=None, line_spacing_percent=0,
-              background="", private=False):
+              background="", private=False, padding_pt=None, border_color="", border_sides="",
+              border_width_pt=None, letter_spacing_pt=None, all_caps="keep"):
     name, target = _style_named(doc, style, private)
     _check_options(font_size, text_color, "", background, space_before_pt, space_after_pt,
                    line_spacing_percent)
+    _check_box(padding_pt, border_color, border_sides, border_width_pt)
+    _check_letters(letter_spacing_pt)
     changes = _character_changes(target, bold, italic, "keep", font_name, font_size, text_color)
+    changes += _letter_changes(target, letter_spacing_pt, all_caps)
     changes += _paragraph_changes(target, alignment, space_before_pt, space_after_pt,
                                   line_spacing_percent, None, background)
+    changes += _box_changes(target, padding_pt, border_color, border_sides, border_width_pt)
     if not changes:
         raise DocumentError("Nothing to change: every option was \"keep\" or left out.")
     return 'Changed the style "%s": %s' % (target.DisplayName, ", ".join(changes))
@@ -1176,12 +1354,15 @@ def set_header_footer(doc, part, text, alignment="center"):
     return "Set the %s: %s" % (part, _short(text))
 
 
-def set_page_layout(doc, orientation="keep", columns=0):
-    """Portrait or landscape pages, and text columns, for the page style at the person's cursor."""
+def set_page_layout(doc, orientation="keep", columns=0, margins_cm=0):
+    """Portrait or landscape pages, text columns and margins, for the page style at the person's cursor.
+    Each goes through a menu command: set through the API, a page style change wipes the undo list."""
     if orientation not in ("keep", "portrait", "landscape"):
         raise DocumentError("orientation is keep, portrait or landscape.")
     if columns and not 1 <= columns <= 3:
         raise DocumentError("columns is 1, 2 or 3 (0 keeps the current number).")
+    if margins_cm and not 0.5 <= margins_cm <= 5:
+        raise DocumentError("margins_cm is between 0.5 and 5 (0 keeps the margins).")
     name = doc.getCurrentController().getViewCursor().PageStyleName
     style = doc.getStyleFamilies().getByName("PageStyles").getByName(name)
     changes = []
@@ -1201,8 +1382,15 @@ def set_page_layout(doc, orientation="keep", columns=0):
         if max(1, style.TextColumns.getColumnCount()) != columns:
             raise DocumentError("LibreOffice didn't change the columns.")
         changes.append("%d column%s" % (columns, "" if columns == 1 else "s"))
+    if margins_cm:
+        margin = int(round(margins_cm * 1000))
+        _dispatch(doc, ".uno:PageLRMargin", ("PageLRMargin.Left", margin), ("PageLRMargin.Right", margin))
+        _dispatch(doc, ".uno:PageULMargin", ("PageULMargin.Upper", margin), ("PageULMargin.Lower", margin))
+        if abs(style.LeftMargin - margin) > 20 or abs(style.TopMargin - margin) > 20:
+            raise DocumentError("LibreOffice didn't change the margins.")
+        changes.append("%s cm margins" % design.number(margins_cm))
     if not changes:
-        raise DocumentError("Nothing to change: give an orientation or a number of columns.")
+        raise DocumentError("Nothing to change: give an orientation, a number of columns or margins.")
     return 'Set the page style "%s" to %s' % (style.DisplayName, ", ".join(changes))
 
 
@@ -1341,13 +1529,67 @@ def _where(anchor, position):
     return '%s "%s"' % (position, _short(anchor)) if anchor else "at the end of the document"
 
 
+_PLACEMENTS = ("inline", "page_top", "page_background")
+
+
+def _place_on_page(doc, graphic, prefix, anchor, placement, ratio, description):
+    """Put a graphic across the top of the page, or behind the whole page, edge to edge. It is anchored to the
+    anchor's paragraph, so it stays on that paragraph's page, and no paragraph is added for it."""
+    if not anchor:
+        raise DocumentError("Give an anchor: text from a paragraph on the page the %s goes on."
+                            % ("band" if placement == "page_top" else "background"))
+    cursor = _paragraph_cursor(doc, anchor)
+    if cursor.TextTable is not None or cursor.TextFrame is not None or cursor.getText() != doc.getText():
+        raise DocumentError("The anchor must be a paragraph in the body of the document, outside tables and "
+                            "text boxes.")
+    style = doc.getStyleFamilies().getByName("PageStyles").getByName(cursor.PageStyleName or "Standard")
+    width = style.Width
+    if placement == "page_background":
+        height = style.Height
+    else:
+        height = int(round(width * ratio))
+        if height > style.Height * 0.6:
+            raise DocumentError("That band would be %s cm tall, more than 60%% of the page. Draw it wider, or "
+                                "use page_background." % design.number(round(height / 1000.0, 1)))
+    names = doc.getGraphicObjects()
+    number = 1
+    while names.hasByName("%s %d" % (prefix, number)):
+        number += 1
+    name = "%s %d" % (prefix, number)
+    item = doc.createInstance("com.sun.star.text.TextGraphicObject")
+    item.Graphic = graphic
+    item.AnchorType = uno.Enum("com.sun.star.text.TextContentAnchorType", "AT_PARAGRAPH")
+    item.HoriOrient, item.HoriOrientRelation, item.HoriOrientPosition = 0, 7, 0  # NONE, PAGE_FRAME
+    item.VertOrient, item.VertOrientRelation, item.VertOrientPosition = 0, 7, 0
+    item.IsFollowingTextFlow = False
+    if placement == "page_background":
+        item.Surround = uno.Enum("com.sun.star.text.WrapTextMode", "THROUGH")
+        item.Opaque = False  # behind the text
+    else:
+        item.Surround = uno.Enum("com.sun.star.text.WrapTextMode", "NONE")
+    item.Size = pictures.awt_size(width, height)
+    cursor.gotoStartOfParagraph(False)
+    cursor.getText().insertTextContent(cursor, item, False)
+    item.setName(name)
+    if description:
+        item.Description = description
+    where = "behind the page" if placement == "page_background" else "across the top of the page"
+    return '"%s" %s with "%s", %s x %s cm' % (name, where, _short(anchor), design.number(round(width / 1000.0, 1)),
+                                             design.number(round(height / 1000.0, 1)))
+
+
 def insert_picture(doc, attached, number, anchor, position="after", width_cm=0, alignment="center",
-                   description=""):
+                   description="", placement="inline"):
+    if placement not in _PLACEMENTS:
+        raise DocumentError("placement is one of %s." % ", ".join(_PLACEMENTS))
     entry = pictures.entry(attached, number)
     graphic = pictures.load(entry)
     if width_cm and not 0.5 <= width_cm <= 60:
         raise DocumentError("width_cm is between 0.5 and 60 (0 for its own size).")
     ratio = float(entry["height"]) / entry["width"] if entry["width"] else 1.0
+    if placement != "inline":
+        return "Placed picture %d (%s) as %s" % (number, entry["name"], _place_on_page(
+            doc, graphic, "Picture", anchor, placement, ratio, description))
     cursor, item, name, width, room = _place_graphic(doc, graphic, "Picture", anchor, position, width_cm,
                                                      alignment)
     if not width:
@@ -1357,7 +1599,10 @@ def insert_picture(doc, attached, number, anchor, position="after", width_cm=0, 
         number, entry["name"], name, _where(anchor, position), design.number(round(item.Size.Width / 1000.0, 1)))
 
 
-def insert_diagram(doc, svg, anchor, position="after", width_cm=0, alignment="center", description=""):
+def insert_diagram(doc, svg, anchor, position="after", width_cm=0, alignment="center", description="",
+                   placement="inline"):
+    if placement not in _PLACEMENTS:
+        raise DocumentError("placement is one of %s." % ", ".join(_PLACEMENTS))
     try:
         drawing_width, drawing_height = diagram.check(svg)
     except ValueError as problem:
@@ -1366,6 +1611,8 @@ def insert_diagram(doc, svg, anchor, position="after", width_cm=0, alignment="ce
         raise DocumentError("width_cm is between 2 and 60 (0 for the text width).")
     graphic = pictures.svg_graphic(svg)
     ratio = drawing_height / drawing_width
+    if placement != "inline":
+        return "Drew " + _place_on_page(doc, graphic, "Diagram", anchor, placement, ratio, description)
     cursor, item, name, width, room = _place_graphic(doc, graphic, "Diagram", anchor, position, width_cm,
                                                      alignment)
     if not width:
@@ -1410,6 +1657,89 @@ def delete_picture(doc, name, private=False):
     return 'Deleted "%s"' % match
 
 
+def look_at_page(doc, page):
+    """A picture of one page, for Claude to check a design. Returns (content blocks, transcript note).
+    The PNG export draws the page the view cursor is on, so the cursor goes there and the person's
+    selection is put back afterwards. Nothing in the file changes."""
+    controller = doc.getCurrentController()
+    count = controller.PageCount
+    if not 1 <= page <= count:
+        raise DocumentError("The document has %d page%s." % (count, "" if count == 1 else "s"))
+    view = controller.getViewCursor()
+    saved = controller.getSelection()
+    handle, path = tempfile.mkstemp(suffix=".png")
+    os.close(handle)
+    try:
+        view.jumpToPage(page)
+        style = doc.getStyleFamilies().getByName("PageStyles").getByName(view.PageStyleName or "Standard")
+        long_side = 1100
+        if style.Width >= style.Height:
+            width, height = long_side, max(int(round(long_side * style.Height / float(style.Width))), 1)
+        else:
+            width, height = max(int(round(long_side * style.Width / float(style.Height))), 1), long_side
+        data = uno.Any("[]com.sun.star.beans.PropertyValue",
+                       (_property("PixelWidth", width), _property("PixelHeight", height)))
+        options = (_property("FilterName", "writer_png_Export"), _property("FilterData", data))
+        uno.invoke(doc, "storeToURL", (uno.systemPathToFileUrl(path),
+                                       uno.Any("[]com.sun.star.beans.PropertyValue", options)))
+        with open(path, "rb") as image:
+            encoded = base64.b64encode(image.read()).decode("ascii")
+    except DocumentError:
+        raise
+    except Exception:
+        raise DocumentError("LibreOffice couldn't draw the page.")
+    finally:
+        try:
+            controller.select(saved)
+        except Exception:
+            pass
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    blocks = [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": encoded}},
+              {"type": "text", "text": "Page %d of %d, as laid out now." % (page, count)}]
+    return blocks, "Looked at page %d of %d" % (page, count)
+
+
+def _property(name, value):
+    item = uno.createUnoStruct("com.sun.star.beans.PropertyValue")
+    item.Name, item.Value = name, value
+    return item
+
+
+def is_blank(doc):
+    """Whether the document has no text, tables or pictures yet."""
+    try:
+        return (not doc.getText().getString().strip() and not doc.getTextTables().getCount()
+                and not doc.getGraphicObjects().getCount() and not doc.getTextFrames().getCount())
+    except Exception:
+        return False
+
+
+# Fonts that suit designed documents, listed for Claude when they are installed, best known first.
+_DESIGN_FONTS = (
+    "Inter", "Aptos", "Segoe UI", "Montserrat", "Poppins", "Roboto", "Open Sans", "Lato", "Source Sans 3",
+    "Source Sans Pro", "IBM Plex Sans", "Work Sans", "Raleway", "Nunito Sans", "Space Grotesk", "Exo 2",
+    "Rajdhani", "Orbitron", "Oswald", "Ubuntu", "Noto Sans", "Calibri", "Carlito", "Arial", "Liberation Sans",
+    "DejaVu Sans", "Playfair Display", "Merriweather", "Lora", "Source Serif 4", "Georgia", "Cambria", "Caladea",
+    "Noto Serif", "Liberation Serif", "JetBrains Mono", "Fira Code", "Cascadia Code", "Source Code Pro",
+    "IBM Plex Mono", "Roboto Mono", "Consolas", "Ubuntu Mono", "Noto Sans Mono", "DejaVu Sans Mono",
+    "Liberation Mono")
+_installed = []
+
+
+def _fonts_line(doc):
+    if not _installed:
+        try:
+            window = doc.getCurrentController().getFrame().getContainerWindow()
+            names = set(font.Name for font in window.getFontDescriptors())
+        except Exception:
+            return ""
+        _installed.append([name for name in _DESIGN_FONTS if name in names])
+    return "[Fonts installed: %s]" % ", ".join(_installed[0]) if _installed[0] else ""
+
+
 def _anchored(paragraph):
     """The pictures and frames sitting in a paragraph's text."""
     items = []
@@ -1437,21 +1767,27 @@ def run_tool(doc, name, arguments, attached=(), private=False):
         return format_text(doc, arguments["find"], arguments.get("bold", "keep"),
                            arguments.get("italic", "keep"), arguments.get("underline", "keep"),
                            arguments.get("font_name", ""), arguments.get("font_size", 0),
-                           arguments.get("text_color", ""), arguments.get("highlight", ""))
+                           arguments.get("text_color", ""), arguments.get("highlight", ""),
+                           arguments.get("letter_spacing_pt"), arguments.get("all_caps", "keep"))
     if name == "format_paragraph":
         return format_paragraph(doc, arguments["anchor"], arguments.get("style", ""),
                                 arguments.get("alignment", "keep"),
                                 arguments.get("space_before_pt"), arguments.get("space_after_pt"),
                                 arguments.get("line_spacing_percent", 0),
                                 arguments.get("indent_cm"), arguments.get("background", ""),
-                                arguments.get("list", "keep"), arguments.get("page_break_before", "keep"), private)
+                                arguments.get("list", "keep"), arguments.get("page_break_before", "keep"), private,
+                                arguments.get("padding_pt"), arguments.get("border_color", ""),
+                                arguments.get("border_sides", ""), arguments.get("border_width_pt"))
     if name == "set_style":
         return set_style(doc, arguments["style"], arguments.get("bold", "keep"),
                          arguments.get("italic", "keep"), arguments.get("font_name", ""),
                          arguments.get("font_size", 0), arguments.get("text_color", ""),
                          arguments.get("alignment", "keep"), arguments.get("space_before_pt"),
                          arguments.get("space_after_pt"), arguments.get("line_spacing_percent", 0),
-                         arguments.get("background", ""), private)
+                         arguments.get("background", ""), private, arguments.get("padding_pt"),
+                         arguments.get("border_color", ""), arguments.get("border_sides", ""),
+                         arguments.get("border_width_pt"), arguments.get("letter_spacing_pt"),
+                         arguments.get("all_caps", "keep"))
     if name == "format_table":
         return format_table(doc, arguments["anchor"], arguments.get("header_background", ""),
                             arguments.get("header_text_color", ""), arguments.get("band_color", ""),
@@ -1468,7 +1804,8 @@ def run_tool(doc, name, arguments, attached=(), private=False):
     if name == "set_header_footer":
         return set_header_footer(doc, arguments["part"], arguments["text"], arguments.get("alignment", "center"))
     if name == "set_page_layout":
-        return set_page_layout(doc, arguments.get("orientation", "keep"), arguments.get("columns", 0))
+        return set_page_layout(doc, arguments.get("orientation", "keep"), arguments.get("columns", 0),
+                               arguments.get("margins_cm", 0))
     if name == "insert_contents":
         return insert_contents(doc, arguments["anchor"], arguments.get("title", ""))
     if name == "add_link":
@@ -1476,11 +1813,17 @@ def run_tool(doc, name, arguments, attached=(), private=False):
     if name == "insert_picture":
         return insert_picture(doc, attached, arguments["picture"], arguments["anchor"],
                               arguments.get("position", "after"), arguments.get("width_cm", 0),
-                              arguments.get("alignment", "center"), arguments.get("description", ""))
+                              arguments.get("alignment", "center"), arguments.get("description", ""),
+                              arguments.get("placement", "inline"))
     if name == "insert_diagram":
         return insert_diagram(doc, arguments["svg"], arguments["anchor"], arguments.get("position", "after"),
                               arguments.get("width_cm", 0), arguments.get("alignment", "center"),
-                              arguments.get("description", ""))
+                              arguments.get("description", ""), arguments.get("placement", "inline"))
+    if name == "look_at_page":
+        return look_at_page(doc, int(arguments["page"]))
     if name == "delete_picture":
         return delete_picture(doc, arguments["name"], private)
     raise DocumentError("There is no tool called %s." % name)
+
+
+READ_ONLY_TOOLS = frozenset(["look_at_page"])

@@ -670,9 +670,12 @@ class ClaudePanel(unohelper.Base, XUIElement, XToolPanel, XSidebarPanel, XCompon
         result = error = None
         reply = ""
         self._usage = {}
+        system = self.app.SYSTEM_PROMPT
+        if self.app.SUPPORTS_TRACKING and self.settings.track_changes():
+            system += getattr(self.app, "TRACKING_NOTE", "")
         try:
             result, reply = chat.run_turn(api_key, model, self.conversation, self._execute_tool,
-                                          self.app.SYSTEM_PROMPT, tools,
+                                          system, tools,
                                           on_text=self._on_text, cancelled=self._cancel.is_set,
                                           on_activity=self._set_phase, usage=self._usage,
                                           review=self._review, on_response=self._on_response)
@@ -738,7 +741,14 @@ class ClaudePanel(unohelper.Base, XUIElement, XToolPanel, XSidebarPanel, XCompon
             common.begin_undo(doc)
             self._undo_doc, self._undo_app = doc, self.app
             if self.app.SUPPORTS_TRACKING and self.settings.track_changes():
-                self._tracking_before = self.app.set_tracking(doc, True)
+                blank = getattr(self.app, "is_blank", None)
+                if blank is not None and blank(doc):
+                    # Nothing to review in an empty document, and LibreOffice shows tracked insertions in the
+                    # reviewer's colour, which hides every colour of a new design until it is accepted.
+                    self._add_note("The %s was empty, so this turn's edits aren't recorded as tracked changes"
+                                   % self.app.NOUN)
+                else:
+                    self._tracking_before = self.app.set_tracking(doc, True)
         outcome = self.app.run_tool(doc, name, arguments, self._pictures, self._private)
         result, note = outcome if isinstance(outcome, tuple) else (outcome, outcome)
         if not reads:
@@ -830,6 +840,10 @@ class ClaudePanel(unohelper.Base, XUIElement, XToolPanel, XSidebarPanel, XCompon
             self._undo_doc = self._undo_app = None
         if self._disposed:
             return
+        if tracked and self._edits and getattr(self.app, "TRACKING_NOTE", ""):
+            self._add_note("Recorded as tracked changes: LibreOffice shows them underlined in the reviewer's colour, "
+                           "which hides the colours set here, until you accept them (Edit > Track Changes > "
+                           "Accept All)")
         try:
             self._flush()
             self._stream_text("", final=True)
@@ -840,7 +854,8 @@ class ClaudePanel(unohelper.Base, XUIElement, XToolPanel, XSidebarPanel, XCompon
                     ("it" if self._edits == 1 else "them") + (" in %d steps" % steps if steps > 1 else
                                                               " in one step" if self._edits > 1 else ""))
                 if tracked:
-                    undo_hint += " They are tracked changes: accept or reject them in Edit > Track Changes."
+                    undo_hint += (" They are tracked changes, shown underlined in the reviewer's colour until you"
+                                  " accept or reject them in Edit > Track Changes.")
                     if stays_on:
                         undo_hint += " Recording stays on, because in Calc turning it off removes the change marks."
             if result is not None and result.stop_reason == "refusal":

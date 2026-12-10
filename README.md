@@ -6,7 +6,7 @@ A sidebar panel that lets you chat with Claude inside LibreOffice Writer, Calc a
 
 This is an independent project. It is not made, endorsed or supported by Anthropic or by The Document Foundation.
 
-Current version: 0.12.0. It is early software that has had one person using it, so expect rough edges (see [Status and limits](#status-and-limits)).
+Current version: 0.13.0. It is early software that has had one person using it, so expect rough edges (see [Status and limits](#status-and-limits)).
 
 ## Screenshots
 
@@ -56,7 +56,7 @@ The panel says what it sent with each message, for example "active sheet (240 ce
 
 When you ask for a change, Claude makes it with editing tools. Each edit appears as a line in the transcript, and everything Claude changes in one turn is a single undo step, so one Edit > Undo takes it all back. There is one exception, and the status line says when it applies: in Writer, LibreOffice records adding a header or footer as its own undo step, so a turn that adds one takes two or three Undos to reverse. Once that step is undone, LibreOffice can't redo the steps after it.
 
-In Writer and Calc you can also turn on a setting that records Claude's edits as tracked changes. In Calc, recording stays on after Claude's turn, because turning it off in Calc removes the change marks; turn it off yourself (Edit > Track Changes > Record) once you have accepted or rejected the changes.
+In Writer and Calc you can also turn on a setting that records Claude's edits as tracked changes. In Writer, LibreOffice shows tracked insertions underlined in the reviewer's colour (often gold), which hides the colours of a new design until you accept the changes with Edit > Track Changes > Accept All; Claude is told this so it can say so, and a turn that starts on an empty document isn't tracked, as there is nothing to review. In Calc, recording stays on after Claude's turn, because turning it off in Calc removes the change marks; turn it off yourself (Edit > Track Changes > Record) once you have accepted or rejected the changes.
 
 To have Claude place a picture of yours, click Add picture under the message box and choose the file, then ask Claude where to put it. Claude is told the picture's file name and size in pixels; the picture itself stays on your computer and is never sent. Claude can only place pictures you added this way, and New chat clears them.
 
@@ -64,13 +64,15 @@ Writer has two extra buttons, Insert at cursor and Replace selection, which plac
 
 ### Writer
 
-Claude can replace text, insert paragraphs and tables, delete paragraphs, add and delete table rows, and add comments. It can also style: character formatting (font, size, colour, highlight), paragraph formatting (style, alignment, spacing, indent, background), whole-document changes to a paragraph style such as Heading 1 or Body Text, and table styling (header colours, banded rows, borders). It makes real bulleted and numbered lists (a new numbered list starts at 1), page breaks, a header and footer with page numbers ("Page 3 of 5"), landscape pages and text columns, and a table of contents built from the headings. Tables repeat their header row on each page.
+Claude can replace text, insert paragraphs and tables, delete paragraphs, add and delete table rows, and add comments. It can also style: character formatting (font, size, colour, highlight), character spacing and capitals, paragraph formatting (style, alignment, spacing, indent, background, padding, and borders such as a box, an accent bar beside a callout or a rule under a heading), whole-document changes to a paragraph style such as Heading 1 or Body Text, and table styling (header colours, banded rows, borders). It makes real bulleted and numbered lists (a new numbered list starts at 1), page breaks, a header and footer with page numbers ("Page 3 of 5"), landscape pages, text columns and page margins, and a table of contents built from the headings. Tables repeat their header row on each page.
 
 The document view starts with a line listing the styles in use, and marks each heading, list item and page break, so Claude can match the look you already have. In an empty document Claude writes straight into it, then styles what it wrote.
 
 Claude can turn text into a web or email link, place pictures you add with the Add picture button (each in its own paragraph, at the width you ask for), and draw simple diagrams, such as labelled steps, a timeline or a cycle, as pictures in the document. A diagram is drawing instructions (SVG) that Claude writes; the panel refuses any that would load something from outside the drawing, and any that is too large or too deeply nested (more than 50 levels or 5,000 elements). A tall drawing is scaled down to fit the page's text area. A picture or diagram in a table cell needs a width, because a cell is narrower than the text. The document view lists links and pictures, so Claude can change or delete them.
 
-Claude can empty a header or footer but not turn it off: removing one asks you to confirm in a dialog, so do that yourself with Insert > Header and Footer. Page margins are not supported, because changing them through LibreOffice's programming interface wipes the whole undo history.
+Claude can empty a header or footer but not turn it off: removing one asks you to confirm in a dialog, so do that yourself with Insert > Header and Footer. Page margins are set through LibreOffice's own menu command, because changing a page style through the programming interface wipes the whole undo history. For the same reason Claude can't set a page background colour; for a dark cover page it places SVG artwork behind that page instead.
+
+For designed documents, such as templates and reports, Claude plans a palette and fonts (the document view lists design fonts installed on your computer), sets the paragraph styles, and can place SVG artwork as a full-bleed band across the top of a page or behind a whole page. It can also look at a page as a picture (the `look_at_page` tool) to check its own design and fix what looks wrong. That tool sends a picture of the page to Claude, so it is left out when you choose to send nothing or only the selection.
 
 ### Calc
 

@@ -3,11 +3,11 @@
              xmlns:xlink="http://www.w3.org/1999/xlink"
              xmlns:lo="http://libreoffice.org/extensions/description/2011">
   <identifier value="io.github.bradheff.claude-libreoffice"/>
-  <version value="0.12.0"/>
+  <version value="0.13.0"/>
   <dependencies>
     <lo:LibreOffice-minimal-version value="26.2" name="LibreOffice 26.2"/>
   </dependencies>
   <update-download>
-    <src xlink:href="https://github.com/BradHeff/Claude-LibreOffice-Extension/releases/download/0.12.0/claude-libreoffice.oxt"/>
+    <src xlink:href="https://github.com/BradHeff/Claude-LibreOffice-Extension/releases/download/0.13.0/claude-libreoffice.oxt"/>
   </update-download>
 </description>

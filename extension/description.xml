@@ -3,7 +3,7 @@
              xmlns:xlink="http://www.w3.org/1999/xlink"
              xmlns:lo="http://libreoffice.org/extensions/description/2011">
   <identifier value="io.github.bradheff.claude-libreoffice"/>
-  <version value="0.12.0"/>
+  <version value="0.13.0"/>
   <dependencies>
     <lo:LibreOffice-minimal-version value="26.2" name="LibreOffice 26.2"/>
   </dependencies>
