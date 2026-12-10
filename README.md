@@ -129,7 +129,7 @@ The default model is Claude Opus 5.5. Settings also offers Sonnet 5.5, Haiku 5.5
 - Tested on Linux (Fedora) with LibreOffice 26.2. Windows and macOS have not been tested.
 - Slide shows with Claude's transitions and animations are tested by playing them in LibreOffice on a virtual screen and clicking through to the end, on Linux only.
 - Anything you type while Claude is editing becomes part of Claude's undo step, so wait until it finishes.
-- With tracked changes on, deleted text still shows in the document text that Claude reads on the next turn.
+- With tracked changes on, Claude reads the document without the deleted text, but tables, headers and text boxes still include it.
 - A formula can't be checked for what its cells contain: one that already exists in a sheet, or a hidden column reached through a formula, can still be read by a pivot table or a cell reference. Be careful with spreadsheets from people you don't trust.
 - Two windows on one Calc document: a message sent from the second window clears the first window's queued pictures.
 - Not supported: Writer page margins; pictures from the web (only files you add); charts in Impress that read from a spreadsheet.

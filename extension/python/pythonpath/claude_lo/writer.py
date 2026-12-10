@@ -169,7 +169,8 @@ Diagrams that explain something go inline: a plain SVG with a viewBox, using \
 shapes, lines, paths and text in an installed font, with text no smaller than 14 \
 units in a 600-unit-wide drawing.
 
-Make lists with the list option of insert_paragraph or format_paragraph. Where \
+Make lists with the list option of insert_paragraph or format_paragraph, never \
+with typed bullet characters. Where \
 they suit the document, add a table of contents for a long report \
 (insert_contents, once the headings are written) and page breaks before major \
 sections (page_break_before). The "[Styles in use: ...]" line of the document \
@@ -338,8 +339,7 @@ TOOLS = [
           {"orientation": {"type": "string", "enum": ["keep", "portrait", "landscape"]},
            "columns": {"type": "integer", "description": "1, 2 or 3 text columns. 0: keep as it is."},
            "margins_cm": {"type": "number", "description": (
-               "The margin on every side of the page, in cm, 0.5 to 5. 0 or left out: keep the margins.")}},
-          required=["orientation", "columns"]),
+               "The margin on every side of the page, in cm, 0.5 to 5. 0: keep the margins.")}}),
     _tool("insert_contents",
           "Insert a table of contents built from the headings, or bring the existing one up to date. "
           "Add it after the headings are written.",
@@ -452,7 +452,26 @@ def _paragraph_line(doc, paragraph, names):
                and not paragraph.OutlineLevel)
     marks = paragraph_marks(shown, paragraph.ListLabelString if is_item else "", is_item,
                             paragraph.BreakType.value in _PAGE_BEFORE)
-    return marks + paragraph.getString().replace("\n", LINE_BREAK)
+    return marks + _live_text(doc, paragraph).replace("\n", LINE_BREAK)
+
+
+def _live_text(doc, paragraph):
+    """A paragraph's text without tracked deletions, which LibreOffice keeps in the text until they are
+    accepted: read with them, a replaced heading shows the old and new words run together."""
+    try:
+        if not doc.getRedlines().getCount():
+            return paragraph.getString()
+        parts, deleted = [], False
+        for portion in paragraph:
+            if portion.TextPortionType == "Redline":
+                if portion.RedlineType == "Delete":
+                    deleted = bool(portion.IsStart)
+                continue
+            if not deleted:
+                parts.append(portion.getString())
+        return "".join(parts)
+    except Exception:
+        return paragraph.getString()
 
 
 def _body_lines(doc, text):
@@ -1567,6 +1586,7 @@ def _place_on_page(doc, graphic, prefix, anchor, placement, ratio, description):
         item.Opaque = False  # behind the text
     else:
         item.Surround = uno.Enum("com.sun.star.text.WrapTextMode", "NONE")
+        item.BottomMargin = 600  # keeps the first line 6 mm clear of the band; space above is lost at a page top
     item.Size = pictures.awt_size(width, height)
     cursor.gotoStartOfParagraph(False)
     cursor.getText().insertTextContent(cursor, item, False)
