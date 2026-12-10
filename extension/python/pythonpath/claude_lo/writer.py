@@ -12,7 +12,7 @@ import tempfile
 
 import uno  # noqa: F401  (sets up the com.sun.star imports)
 from com.sun.star.awt.FontSlant import ITALIC as SLANT_ITALIC, NONE as SLANT_NONE
-from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
+from com.sun.star.text.ControlCharacter import LINE_BREAK as NEW_LINE, PARAGRAPH_BREAK
 
 from claude_lo import chat, common, design, diagram, pictures
 from claude_lo.common import (DocumentError, ON_OFF as _ON_OFF, POSITION as _POSITION,
@@ -102,7 +102,9 @@ empty, or the new text belongs at the end, give insert_paragraph or insert_table
 empty anchor: it adds at the end of the document, so write what was asked for straight \
 into an empty document, then style it. When a tool \
 reports an error, read it, adjust and try again. After editing, say briefly \
-what you changed.
+what you changed. Write nothing between tool calls (no "Now the content." or \
+"Now applying styles."): the person reads all your text as one reply, so give only \
+the summary at the end.
 
 The panel renders simple Markdown: bold, italic, inline code, short headings, \
 and bullet or numbered lists. It does not render Markdown tables or nested \
@@ -141,9 +143,11 @@ Never type spaces, bullet characters or symbols to fake layout: use padding_pt, 
 indent_cm, the list option and borders.
 5. Add the pieces that make it look designed: a cover or title block (a full-bleed \
 SVG banner with insert_diagram placement page_top, or SVG artwork with placement \
-page_background behind a cover page, followed by a page break), callout boxes (a \
-pale tint background, a left accent border and padding), a code or data box (a \
-dark background, light monospaced text and padding), tables styled with \
+page_background behind a cover page, followed by a page break; give the cover's \
+first paragraph cover_page on with format_paragraph, so the header and footer stay \
+off the artwork), callout boxes (a pale tint background, a left accent border and \
+padding), a code or data box (a dark background, light monospaced text and \
+padding, written as one paragraph with \u21b5 between its lines), tables styled with \
 format_table, diagrams in the palette, and a header and footer (set_header_footer) \
 with a rule between them and the text (border_sides bottom on Header, top on \
 Footer) and page numbers.
@@ -155,8 +159,9 @@ usually enough.
 Every paragraph with a background needs padding_pt (4 to 12). With padding the \
 colour stays around the text and its padding; without it, the colour also fills \
 the space above and below, and text touches the edge of the colour. Paragraphs \
-next to each other with the same background and border join into one box, which \
-suits a code block of several lines. Space between a coloured bar and what \
+next to each other with the same background can print with thin seams between \
+them, so keep a box of several lines in one paragraph, with \u21b5 line breaks. \
+Space between a coloured bar and what \
 follows goes in the next paragraph's space_before_pt.
 
 There is no setting for a page background colour. For a dark cover page, place \
@@ -236,7 +241,8 @@ TOOLS = [
           "anchor text. Call it once per style: a heading and its body text are two calls.",
           {"anchor": _INSERT_ANCHOR, "position": _POSITION,
            "text": {"type": "string", "description": (
-               "The new text. Each line becomes its own paragraph.")},
+               "The new text. Each line becomes its own paragraph. A \u21b5 is a line break inside a "
+               "paragraph, for the lines of a code block.")},
            "style_like": {"type": "string", "description": (
                "Exact text from an existing paragraph whose style the new paragraphs copy, for "
                "example a heading to make a heading, or a body paragraph to make body text. "
@@ -266,7 +272,7 @@ TOOLS = [
           required=["find"]),
     _tool("format_paragraph",
           "Change the paragraph that contains the anchor text: its paragraph style, list, "
-          "alignment, spacing, indent, background and page break. Only the options you give change.",
+          "alignment, spacing, indent, background, page break and cover page. Only the options you give change.",
           {"anchor": _ANCHOR,
            "style": {"type": "string", "description": (
                "The name of a paragraph style, such as \"Heading 2\", \"Body Text\" or \"Block "
@@ -274,6 +280,9 @@ TOOLS = [
            "list": {"type": "string", "enum": ["keep", "bullet", "numbered", "none"], "description": (
                "Make the paragraph a bulleted or numbered list item, or a plain paragraph again.")},
            "page_break_before": _ON_OFF,
+           "cover_page": {"type": "string", "enum": ["keep", "on", "off"], "description": (
+               "on: the page that starts with this paragraph is a cover page, with no header or footer; give "
+               "it the first paragraph of the document. off: an ordinary page again.")},
            "alignment": {"type": "string", "enum": ["keep", "left", "center", "right", "justify"]},
            "space_before_pt": {"type": "number", "description": "Space above, in points."},
            "space_after_pt": {"type": "number", "description": "Space below, in points."},
@@ -453,6 +462,8 @@ def _paragraph_line(doc, paragraph, names):
                and not paragraph.OutlineLevel)
     marks = paragraph_marks(shown, paragraph.ListLabelString if is_item else "", is_item,
                             paragraph.BreakType.value in _PAGE_BEFORE)
+    if paragraph.PageDescName == COVER_STYLE:
+        marks = "[Cover page: no header or footer]\n" + marks.replace("[Page break]\n", "")
     return marks + _live_text(doc, paragraph).replace("\n", LINE_BREAK)
 
 
@@ -657,7 +668,11 @@ def _find_one(doc, text, prefer_body=True):
 
 # --- writing -------------------------------------------------------------
 
+_LINE_BREAKS = re.compile(" ?\u21b5 ?")
+
+
 def _insert(cursor, text, style=None):
+    """Insert text, a paragraph for each line. A ↵ in a line is a line break inside its paragraph."""
     target = cursor.getText()
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     for i, line in enumerate(lines):
@@ -665,8 +680,11 @@ def _insert(cursor, text, style=None):
             target.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
         if style:
             cursor.ParaStyleName = style
-        if line:
-            target.insertString(cursor, line, False)
+        for j, piece in enumerate(_LINE_BREAKS.split(line)):
+            if j:
+                target.insertControlCharacter(cursor, NEW_LINE, False)
+            if piece:
+                target.insertString(cursor, piece, False)
 
 
 def insert_at_cursor(doc, text):
@@ -1162,11 +1180,13 @@ def _display_name(doc, name, cache=None):
 def format_paragraph(doc, anchor, style="", alignment="keep", space_before_pt=None, space_after_pt=None,
                      line_spacing_percent=0, indent_cm=None, background="", list_kind="keep",
                      page_break_before="keep", private=False, padding_pt=None, border_color="",
-                     border_sides="", border_width_pt=None):
+                     border_sides="", border_width_pt=None, cover_page="keep"):
     _check_options(0, "", "", background, space_before_pt, space_after_pt, line_spacing_percent, indent_cm)
     _check_box(padding_pt, border_color, border_sides, border_width_pt)
     if list_kind != "keep" and list_kind not in _LIST_STYLES and list_kind != "none":
         raise DocumentError("list is one of keep, bullet, numbered, none.")
+    if cover_page not in ("keep", "on", "off"):
+        raise DocumentError("cover_page is keep, on or off.")
     style_name = _style_named(doc, style, private)[0] if style else None
     found = _find_one(doc, anchor)
     cursor = found.getText().createTextCursorByRange(found)
@@ -1183,6 +1203,8 @@ def format_paragraph(doc, anchor, style="", alignment="keep", space_before_pt=No
         cursor.BreakType = uno.Enum("com.sun.star.style.BreakType",
                                     "PAGE_BEFORE" if page_break_before == "on" else "NONE")
         changes.append("starts a new page" if page_break_before == "on" else "no page break")
+    if cover_page != "keep":
+        changes.append(_set_cover(doc, cursor, cover_page == "on"))
     changes += _paragraph_changes(cursor, alignment, space_before_pt, space_after_pt,
                                   line_spacing_percent, indent_cm, "")
     if background or border_color or padding_pt is not None:
@@ -1192,6 +1214,25 @@ def format_paragraph(doc, anchor, style="", alignment="keep", space_before_pt=No
     if not changes:
         raise DocumentError("Nothing to change: give a style or at least one other option.")
     return 'Formatted the paragraph "%s": %s' % (_short(anchor), ", ".join(changes))
+
+
+# A cover page uses LibreOffice's First Page style, which has no header or footer and is followed by the
+# usual page style. It is set on the paragraph, so it is undone with the turn: changing a page style itself
+# through the API wipes the undo list.
+COVER_STYLE = "First Page"
+
+
+def _set_cover(doc, cursor, on):
+    styles = doc.getStyleFamilies().getByName("PageStyles")
+    if not styles.hasByName(COVER_STYLE):
+        raise DocumentError("This document has no First Page page style, so it can't have a cover page.")
+    if on:
+        cursor.PageDescName = COVER_STYLE
+        return "starts a cover page (no header or footer)"
+    if cursor.PageDescName != COVER_STYLE:
+        raise DocumentError("That paragraph doesn't start a cover page.")
+    cursor.PageDescName = styles.getByName(COVER_STYLE).FollowStyle or "Standard"
+    return "no longer a cover page"
 
 
 def set_style(doc, style, bold="keep", italic="keep", font_name="", font_size=0, text_color="",
@@ -1353,7 +1394,10 @@ def set_header_footer(doc, part, text, alignment="center"):
         raise DocumentError("Keep the %s to one line." % part)
     switch, content = ("HeaderIsOn", "HeaderText") if part == "header" else ("FooterIsOn", "FooterText")
     command = ".uno:InsertPageHeader" if part == "header" else ".uno:InsertPageFooter"
-    styles = _page_styles_in_use(doc)
+    # A cover page keeps no header or footer.
+    styles = [style for style in _page_styles_in_use(doc) if style.Name != COVER_STYLE or getattr(style, switch)]
+    if not styles:
+        raise DocumentError("Every page is a cover page, so there is no page for a %s." % part)
     text = text.strip()
     if not text:
         # Turning a header or footer off asks the person to confirm in a dialog, and LibreOffice can't
@@ -1393,7 +1437,27 @@ def set_page_layout(doc, orientation="keep", columns=0, margins_cm=0):
         raise DocumentError("columns is 1, 2 or 3 (0 keeps the current number).")
     if margins_cm and not 0.5 <= margins_cm <= 5:
         raise DocumentError("margins_cm is between 0.5 and 5 (0 keeps the margins).")
-    name = doc.getCurrentController().getViewCursor().PageStyleName
+    controller = doc.getCurrentController()
+    view = controller.getViewCursor()
+    saved = None
+    if view.PageStyleName == COVER_STYLE:
+        # The menu commands change the page style where the cursor is: change the pages after the cover.
+        saved = controller.getSelection()
+        for page in range(2, controller.PageCount + 1):
+            view.jumpToPage(page)
+            if view.PageStyleName != COVER_STYLE:
+                break
+    try:
+        return _set_page_layout(doc, view.PageStyleName, orientation, columns, margins_cm)
+    finally:
+        if saved is not None:
+            try:
+                controller.select(saved)
+            except Exception:
+                pass
+
+
+def _set_page_layout(doc, name, orientation, columns, margins_cm):
     style = doc.getStyleFamilies().getByName("PageStyles").getByName(name)
     changes = []
     if orientation != "keep":
@@ -1560,6 +1624,7 @@ def _where(anchor, position):
 
 
 _PLACEMENTS = ("inline", "page_top", "page_background")
+_ARTWORK_PIXELS = 1600  # the width of page artwork as a picture: about 190 dpi on A4
 
 
 def _place_on_page(doc, graphic, prefix, anchor, placement, ratio, description):
@@ -1640,8 +1705,10 @@ def insert_diagram(doc, svg, anchor, position="after", width_cm=0, alignment="ce
         raise DocumentError("The diagram wasn't added. " + str(problem))
     if width_cm and not 2 <= width_cm <= 60:
         raise DocumentError("width_cm is between 2 and 60 (0 for the text width).")
-    graphic = pictures.svg_graphic(svg)
+    # Artwork across or behind a page is placed as a picture, so its gradients print smoothly.
     ratio = drawing_height / drawing_width
+    graphic = (pictures.svg_graphic(svg) if placement == "inline" else
+               pictures.svg_picture(svg, ratio, _ARTWORK_PIXELS))
     if placement != "inline":
         return "Drew " + _place_on_page(doc, graphic, "Diagram", anchor, placement, ratio, description)
     cursor, item, name, width, room = _place_graphic(doc, graphic, "Diagram", anchor, position, width_cm,
@@ -1808,7 +1875,8 @@ def run_tool(doc, name, arguments, attached=(), private=False):
                                 arguments.get("indent_cm"), arguments.get("background", ""),
                                 arguments.get("list", "keep"), arguments.get("page_break_before", "keep"), private,
                                 arguments.get("padding_pt"), arguments.get("border_color", ""),
-                                arguments.get("border_sides", ""), arguments.get("border_width_pt"))
+                                arguments.get("border_sides", ""), arguments.get("border_width_pt"),
+                                arguments.get("cover_page", "keep"))
     if name == "set_style":
         return set_style(doc, arguments["style"], arguments.get("bold", "keep"),
                          arguments.get("italic", "keep"), arguments.get("font_name", ""),

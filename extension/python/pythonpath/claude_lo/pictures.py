@@ -5,6 +5,7 @@ The picture file never goes to the API: Claude is told its number, file name and
 tools read the file from disk when they place it. Claude can only place a picture the person chose."""
 
 import os
+import tempfile
 
 import uno
 from com.sun.star.beans import PropertyValue
@@ -91,6 +92,51 @@ def svg_graphic(svg):
     graphic = _query(InputStream=stream)
     if graphic is None:
         raise DocumentError("LibreOffice couldn't draw that SVG.")
+    return graphic
+
+
+def svg_picture(svg, ratio, pixel_width):
+    """A PNG graphic drawn from SVG text that diagram.check has passed, pixel_width pixels wide, for artwork
+    that covers a page: LibreOffice prints an SVG gradient as many thin stripes, which show as diagonal
+    hatching or banding in a PDF, and a picture prints smoothly. `ratio` is the drawing's height over its
+    width. Falls back to the SVG when it can't draw it."""
+    graphic = svg_graphic(svg)
+    context = uno.getComponentContext()
+    manager = context.ServiceManager
+    handle, path = tempfile.mkstemp(suffix=".png")
+    os.close(handle)
+    sketch = None
+    try:
+        desktop = manager.createInstanceWithContext("com.sun.star.frame.Desktop", context)
+        sketch = desktop.loadComponentFromURL("private:factory/sdraw", "_blank", 0,
+                                              (PropertyValue(Name="Hidden", Value=True),))
+        shape = sketch.createInstance("com.sun.star.drawing.GraphicObjectShape")
+        sketch.getDrawPages().getByIndex(0).add(shape)
+        shape.Graphic = graphic
+        shape.setSize(awt_size(10000, max(int(round(10000 * ratio)), 1)))
+        height = max(int(round(pixel_width * ratio)), 1)
+        export = manager.createInstanceWithContext("com.sun.star.drawing.GraphicExportFilter", context)
+        export.setSourceDocument(shape)
+        data = uno.Any("[]com.sun.star.beans.PropertyValue", (PropertyValue(Name="PixelWidth", Value=pixel_width),
+                                                              PropertyValue(Name="PixelHeight", Value=height)))
+        uno.invoke(export, "filter", (uno.Any("[]com.sun.star.beans.PropertyValue", (
+            PropertyValue(Name="URL", Value=uno.systemPathToFileUrl(path)),
+            PropertyValue(Name="MediaType", Value="image/png"), PropertyValue(Name="FilterData", Value=data))),))
+        picture = _query(URL=uno.systemPathToFileUrl(path))
+        if picture is not None and picture.SizePixel.Width == pixel_width:
+            return picture
+    except Exception:
+        pass
+    finally:
+        if sketch is not None:
+            try:
+                sketch.close(True)
+            except Exception:
+                pass
+        try:
+            os.remove(path)
+        except OSError:
+            pass
     return graphic
 
 
